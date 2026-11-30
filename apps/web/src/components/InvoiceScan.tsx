@@ -170,10 +170,11 @@ export default function InvoiceScan() {
   }
 
   /**
-   * Read the photo with Tesseract.js ON THE PHONE, then send the *text* to
-   * the server. The old flow sent only the image and the server answered
-   * with the fixed Core-Mark sample for every photo — that is why real
-   * invoices "scanned" as sample data.
+   * Read the photo with Tesseract.js ON THE PHONE for a fallback, then send
+   * the CLEANED image (PNG) to the server, where Vision/OpenAI reads it.
+   * The original file is never sent: an iPhone photo is HEIC, which Vision
+   * cannot read, and sending it made every phone scan silently fall back
+   * to the phone reader's garbled text (v0.1.12).
    */
   async function handleFile(file: File) {
     if (!file.type.startsWith('image/')) {
@@ -216,7 +217,11 @@ export default function InvoiceScan() {
           ? groupWordsIntoRows(data.tsv, clean.height)
           : [];
       setOcrStatus('Matching lines to the catalog…');
-      setDraft(await scanInvoice(file, undefined, text, rows.length ? rows : undefined));
+      const created = await scanInvoice(clean.blob, undefined, text, rows.length ? rows : undefined);
+      setDraft(created);
+      // Show the text the server's reader actually used — not the phone's
+      // own read, which is only the fallback.
+      if (created.rawText) setOcrText(created.rawText);
       setMessage('Draft created from your photo — review each line before posting.');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Invoice scan failed.');
@@ -277,11 +282,11 @@ export default function InvoiceScan() {
       <div className="card">
         <h2>Invoice Scan</h2>
         <p className="muted">
-          Photograph or upload a supplier invoice. The photo is read on your
-          phone and the lines become a draft — nothing posts until you review
-          and confirm each line. For the best read, lay the invoice flat, fill
-          the frame with it, and use good light — a folded or angled photo
-          misreads quantities and prices.
+          Photograph or upload a supplier invoice. The photo is sent to the
+          server and read there, and the lines become a draft — nothing posts
+          until you review and confirm each line. For the best read, lay the
+          invoice flat, fill the frame with it, and use good light — a folded
+          or angled photo misreads quantities and prices.
         </p>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <label className="primary" style={{ cursor: 'pointer', padding: '9px 14px', borderRadius: 6 }}>
@@ -424,6 +429,13 @@ export default function InvoiceScan() {
         {ocrText && (
           <details style={{ marginTop: 12 }}>
             <summary>What was read from the photo</summary>
+            {draft?.reader === 'phone' && (
+              <p className="error" style={{ marginTop: 8 }}>
+                This was read on your phone, not by the cloud reader — the
+                photo could not be read on the server, so check every line
+                carefully before posting.
+              </p>
+            )}
             <pre style={{ whiteSpace: 'pre-wrap', fontSize: 12 }}>{ocrText}</pre>
           </details>
         )}

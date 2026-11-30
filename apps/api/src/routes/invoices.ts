@@ -18,7 +18,9 @@ import { isUuid, resolveStoreId, withTransaction } from '../db';
 
 const scanSchema = z.object({
   storeId: z.string().uuid(),
-  /** Base64 image (kept for compatibility; the photo is read in the browser). */
+  /** Cleaned photo (PNG) sent by the browser — read by Vision/OpenAI on the
+   * server. The browser sends the cleaned image, not the original file:
+   * an iPhone photo is HEIC, which Vision cannot read (v0.1.12). */
   imageBase64: z.string().optional(),
   /** OCR text read from the photo by Tesseract.js in the browser. */
   ocrText: z.string().optional(),
@@ -240,6 +242,11 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
       const provider = new TextOcrProvider();
       let extracted: Awaited<ReturnType<typeof provider.extract>> | undefined;
       let reconText = body.ocrText ?? '';
+      // Which reader produced the draft — shown in the UI so a phone-reader
+      // fallback is never mistaken for an exact cloud read (v0.1.12: an
+      // iPhone HEIC photo silently fell back to the phone reader and the
+      // user got a garbage draft while being told the scan worked).
+      let reader: 'openai' | 'vision' | 'phone' = 'phone';
       // OpenAI's own totals, when the vision model read them — more
       // reliable than scraping them out of OCR text.
       let reconOverride: { expectedTotalCents: number | null; expectedUnits: number | null } | null = null;
@@ -259,6 +266,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
                 invoiceNumber: ai.invoiceNumber,
                 lines: ai.lines,
               };
+              reader = 'openai';
               reconOverride = {
                 expectedTotalCents: ai.expectedTotalCents,
                 expectedUnits: ai.expectedUnits,
@@ -278,6 +286,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
             if (visionLines.length > 0) {
               extracted = { supplier, invoiceNumber, lines: visionLines };
               reconText = vision.text;
+              reader = 'vision';
             }
           } catch (e) {
             console.warn('[invoice] Vision read failed, falling back to phone OCR:', e);
@@ -368,6 +377,10 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
       res.status(201).json({
         ...draft,
         lines,
+        // Which reader won, and the exact text it read — the UI shows this
+        // (not the phone's own OCR text) in "What was read from the photo".
+        reader,
+        rawText: reconText,
         reconciliation: reconOverride
           ? {
               expectedTotalCents: reconOverride.expectedTotalCents,

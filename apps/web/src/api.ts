@@ -129,6 +129,10 @@ export interface InvoiceDraft {
   lines: InvoiceLine[];
   createdAt: string;
   reconciliation?: Reconciliation;
+  /** Which reader produced the draft: 'openai' | 'vision' | 'phone'. */
+  reader?: string;
+  /** The exact text the winning reader read from the photo. */
+  rawText?: string;
 }
 
 export interface OverviewTotals {
@@ -490,6 +494,8 @@ interface InvoiceDraftRow {
   status?: string;
   created_at?: string;
   reconciliation?: Reconciliation;
+  reader?: string;
+  rawText?: string;
   lines: {
     id: string;
     name: string;
@@ -522,10 +528,12 @@ function mapInvoiceDraft(row: InvoiceDraftRow): InvoiceDraft {
     })),
     createdAt: row.created_at ?? '',
     reconciliation: row.reconciliation,
+    reader: row.reader,
+    rawText: row.rawText,
   };
 }
 
-function fileToBase64(file: File): Promise<string> {
+function fileToBase64(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result ?? ''));
@@ -534,14 +542,24 @@ function fileToBase64(file: File): Promise<string> {
   });
 }
 
+/**
+ * Scan a photo into a draft. `image` must be the CLEANED image the browser
+ * already made for the phone reader (a PNG from the canvas) — never the
+ * original file. An iPhone photo is HEIC, which Google Vision cannot read:
+ * sending the original file made Vision fail on every phone photo and the
+ * server silently fell back to the phone reader's garbage (v0.1.12).
+ * The canvas re-encodes any format to PNG, so the server always gets an
+ * image Vision can open, and the cleaned image is downscaled (max 2400px)
+ * so the request stays well under the API's 5 MB body limit.
+ */
 export async function scanInvoice(
-  file: File,
+  image: Blob,
   storeId?: string,
   ocrText?: string,
   ocrRows?: string[],
 ): Promise<InvoiceDraft> {
   const sid = await defaultStoreId(storeId);
-  const imageBase64 = await fileToBase64(file);
+  const imageBase64 = await fileToBase64(image);
   const row = await request<InvoiceDraftRow>('/api/invoices/scan', {
     method: 'POST',
     body: JSON.stringify({ storeId: sid, imageBase64, ocrText, ocrRows }),

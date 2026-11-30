@@ -175,6 +175,23 @@ describe('Google Vision invoice read (0.1.10)', () => {
     );
   });
 
+  it('throws when Vision rejects the image format — HEIC photos (0.1.12)', async () => {
+    // Proven live 2026-11-30: an iPhone HEIC photo sent to Vision comes
+    // back as a per-response error, not a 200 with text. The reader must
+    // fail loudly here so the route falls back knowingly — the web now
+    // sends a cleaned PNG instead, so this path should never be hit from
+    // the app, but a silent empty read would recreate the garbage draft.
+    const fetchFn = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        responses: [{ error: { code: 3, message: 'Request contains an invalid image.' } }],
+      }),
+    });
+    await expect(readInvoiceWithVision('aGVsbG8=', 'test-key', fetchFn as any)).rejects.toThrow(
+      /Google Vision error: Request contains an invalid image/,
+    );
+  });
+
   it('groups words into rows by vertical band', () => {
     const rows = groupVisionWords(
       [
