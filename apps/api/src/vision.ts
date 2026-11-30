@@ -60,15 +60,34 @@ interface VisionApiResponse {
   }[];
 }
 
-/** Group words into rows by vertical band, left to right within a row. */
+/**
+ * Group words into rows by vertical band, left to right within a row.
+ *
+ * Barcode rule (v0.1.11): a bare 12-digit barcode is printed on its own
+ * line under an item's description, but on the real invoice it sits
+ * closer to the NEXT item than to its own — close enough to fall inside
+ * the row tolerance and get glued to the next item's row. That shifted
+ * every barcode down one line on the live Red Bull scan (W PEACH showed
+ * the 8.4oz barcode, ICED showed PEACH's). So a barcode word always
+ * starts its own row, and ordinary words never join a barcode-only row;
+ * parseOcrRows then attaches each bare barcode line to the item above
+ * it, as the invoice prints it.
+ */
 export function groupVisionWords(
   words: VisionWord[],
   imageHeight: number,
 ): string[] {
   const tol = Math.max(14, Math.round(imageHeight * 0.0065));
+  const isBarcode = (t: string) => /^\d{12}$/.test(t);
   const rows: { yc: number; words: { left: number; text: string }[] }[] = [];
   for (const w of words) {
-    let g = rows.find((r) => Math.abs(r.yc - w.yc) <= tol);
+    if (isBarcode(w.text)) {
+      rows.push({ yc: w.yc, words: [{ left: w.left, text: w.text }] });
+      continue;
+    }
+    let g = rows.find(
+      (r) => !r.words.every((x) => isBarcode(x.text)) && Math.abs(r.yc - w.yc) <= tol,
+    );
     if (!g) {
       g = { yc: w.yc, words: [] };
       rows.push(g);

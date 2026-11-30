@@ -86,6 +86,88 @@ describe('Google Vision invoice read (0.1.10)', () => {
     expect(r.matches).toBe(true);
   });
 
+  it('attaches each barcode to its own item when barcode lines sit tight under the next row (0.1.11)', async () => {
+    // Same 6 lines, but every barcode line is placed 12px above the
+    // NEXT item row (48px below its own) — the real-photo geometry that
+    // shifted every barcode down one line live (PEACH got the 8.4oz
+    // barcode, ICED got PEACH's). Word boxes are 22px tall, so yc = y+11.
+    const tight: { y: number; tokens: string[] }[] = [
+      { y: 100, tokens: ['Red', 'Bull', 'Distribution', 'Company', 'Inc.'] },
+      { y: 160, tokens: ['Invoice:', '2039427858'] },
+      { y: 300, tokens: ['RB1718', '2', '48', 'RED', 'BULL', '8.4OZ', 'LS', '$45.99', '$2.40', '$8.00', '$0.00', '$80.78'] },
+      { y: 348, tokens: ['611269991000'] },
+      { y: 360, tokens: ['RB249731', '1', '24', 'W', 'PEACH', '12OZ', '$58.71', '$2.40', '$8.00', '$0.00', '$53.11'] },
+      { y: 408, tokens: ['611269002706'] },
+      { y: 420, tokens: ['RB248898', '1', '24', 'ICED', '12OZ', '$58.71', '$2.40', '$8.00', '$0.00', '$53.11'] },
+      { y: 468, tokens: ['611269001846'] },
+      { y: 480, tokens: ['RB253417', '1', '24', 'APPLE', '12OZ', 'LS', '$58.71', '$2.40', '$8.00', '$0.00', '$53.11'] },
+      { y: 528, tokens: ['611269002867'] },
+      { y: 540, tokens: ['RB221027', '1', '24', 'COCONUT', '12OZ', 'LS', '$58.71', '$2.40', '$8.00', '$0.00', '$53.11'] },
+      { y: 588, tokens: ['611269321210'] },
+      { y: 600, tokens: ['RB4817', '2', '48', 'SUGARFREE', '12OZ', 'LS', '$58.71', '$2.40', '$8.00', '$0.00', '$106.22'] },
+      { y: 648, tokens: ['611269716467'] },
+      { y: 700, tokens: ['Units', 'Delivered', '192'] },
+      { y: 760, tokens: ['INVOICE', '$399.44'] },
+    ];
+    const blocks: any[] = [];
+    const allText: string[] = [];
+    for (const row of tight) {
+      let x = 50;
+      const words: any[] = [];
+      for (const token of row.tokens) {
+        const w = token.length * 9;
+        words.push({
+          boundingBox: {
+            vertices: [
+              { x, y: row.y },
+              { x: x + w, y: row.y },
+              { x: x + w, y: row.y + 22 },
+              { x, y: row.y + 22 },
+            ],
+          },
+          symbols: token.split('').map((ch) => ({ text: ch })),
+        });
+        x += w + 14;
+      }
+      allText.push(row.tokens.join(' '));
+      blocks.push({ paragraphs: [{ words }] });
+    }
+    const fetchFn = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        responses: [
+          {
+            fullTextAnnotation: {
+              text: allText.join('\n'),
+              pages: [{ width: 1290, height: 1720, blocks }],
+            },
+          },
+        ],
+      }),
+    });
+    const read = await readInvoiceWithVision('aGVsbG8=', 'test-key', fetchFn as any);
+    const lines = parseOcrRows(read.rows);
+    expect(lines).toHaveLength(6);
+    expect(lines.map((l) => l.barcode)).toEqual([
+      '611269991000',
+      '611269002706',
+      '611269001846',
+      '611269002867',
+      '611269321210',
+      '611269716467',
+    ]);
+    expect(lines.map((l) => l.name)).toEqual([
+      // Pre-existing parser quirk, unchanged here: the \b\d+\b cleanup
+      // in parseOcrRows drops the "8" from "8.4OZ" (same in v0.1.10).
+      'RED BULL .4OZ LS',
+      'W PEACH 12OZ',
+      'ICED 12OZ',
+      'APPLE 12OZ LS',
+      'COCONUT 12OZ LS',
+      'SUGARFREE 12OZ LS',
+    ]);
+  });
+
   it('throws a clear error when Vision fails', async () => {
     const fetchFn = vi.fn().mockResolvedValue({ ok: false, status: 403 });
     await expect(readInvoiceWithVision('aGVsbG8=', 'bad-key', fetchFn as any)).rejects.toThrow(
@@ -105,5 +187,23 @@ describe('Google Vision invoice read (0.1.10)', () => {
       1720,
     );
     expect(rows).toEqual(['RB1718 48 $80.78', 'RB249731 24']);
+  });
+
+  it('keeps a barcode line out of the next item row (0.1.11)', () => {
+    // Real-photo geometry: the barcode printed under RB1718 sits 48px
+    // below its own row but only 12px above the next item row — inside
+    // the 14px row tolerance, so the old grouping glued it to PEACH.
+    const rows = groupVisionWords(
+      [
+        { text: 'RB1718', left: 50, yc: 111 },
+        { text: '48', left: 150, yc: 112 },
+        { text: '$80.78', left: 400, yc: 110 },
+        { text: '611269991000', left: 50, yc: 159 },
+        { text: 'RB249731', left: 50, yc: 171 },
+        { text: '24', left: 150, yc: 172 },
+      ],
+      1720,
+    );
+    expect(rows).toEqual(['RB1718 48 $80.78', '611269991000', 'RB249731 24']);
   });
 });
