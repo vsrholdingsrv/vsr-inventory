@@ -549,8 +549,9 @@ function fileToBase64(file: Blob): Promise<string> {
  * sending the original file made Vision fail on every phone photo and the
  * server silently fell back to the phone reader's garbage (v0.1.12).
  * The canvas re-encodes any format to PNG, so the server always gets an
- * image Vision can open, and the cleaned image is downscaled (max 2400px)
- * so the request stays well under the API's 5 MB body limit.
+ * image Vision can open, and the cleaned image is downscaled (max 1600px
+ * wide, v0.1.13 — the old 2400px cap crossed the API's body limit) so the
+ * request stays well under the API's body limit.
  */
 export async function scanInvoice(
   image: Blob,

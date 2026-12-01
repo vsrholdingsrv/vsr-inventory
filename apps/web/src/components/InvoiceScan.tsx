@@ -15,6 +15,14 @@ import {
  * so faint dot-matrix print turns dark on white. On the user's Red Bull
  * photo this lifted the reader's hit rate on codes and totals from ~40%
  * to ~60% — still not perfect, which is why the paste-text path exists.
+ *
+ * Size cap (v0.1.13): the cleaned image is capped at 1600px wide. The
+ * old 2400px cap produced a ~3MB PNG, and the browser's canvas encoder
+ * makes it bigger still — the request crossed the API's 5MB body limit
+ * and the server answered 500 "Internal server error" for every real
+ * phone upload (proven live 2026-11-30). Vision reads this invoice
+ * exactly at 1600px (proven by every direct probe), so the extra pixels
+ * bought nothing.
  */
 async function preprocessImage(file: File): Promise<{ blob: Blob; width: number; height: number }> {
   const url = URL.createObjectURL(file);
@@ -25,7 +33,7 @@ async function preprocessImage(file: File): Promise<{ blob: Blob; width: number;
       el.onerror = () => reject(new Error('Could not load the invoice photo.'));
       el.src = url;
     });
-    const scale = Math.min(2, 2400 / img.width);
+    const scale = Math.min(2, 1600 / img.width);
     const canvas = document.createElement('canvas');
     canvas.width = Math.round(img.width * scale);
     canvas.height = Math.round(img.height * scale);

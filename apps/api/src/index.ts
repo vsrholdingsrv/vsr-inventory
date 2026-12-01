@@ -14,7 +14,7 @@ import { dashboardRouter } from './routes/dashboard';
 export const app = express();
 
 app.use(cors());
-app.use(express.json({ limit: '5mb' }));
+app.use(express.json({ limit: '10mb' }));
 
 app.get('/health', (_req: Request, res: Response) => {
   res.json({ status: 'ok', service: 'vsr-inventory-api', commanderMode: 'simulated' });
@@ -33,7 +33,18 @@ app.use('/api', (_req: Request, res: Response) => {
 });
 
 // Central error handler: never leak stack traces to clients.
+// An oversized body (entity.too.large) gets an honest 413, not a 500:
+// before v0.1.13 a request over the body limit came back as "Internal
+// server error", which is how a too-large invoice photo presented in
+// the app (proven live 2026-11-30).
 app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+  const bodyErr = err as Error & { type?: string };
+  if (bodyErr.type === 'entity.too.large') {
+    res.status(413).json({
+      error: 'That photo is too large to send. Try a closer shot of just the invoice, or a smaller photo.',
+    });
+    return;
+  }
   // eslint-disable-next-line no-console
   console.error('[api] error', err);
   res.status(500).json({ error: 'Internal server error' });
