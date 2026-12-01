@@ -314,3 +314,58 @@ describe('parseOcrRows — TSV-grouped rows from the Red Bull photo (0.1.9)', ()
     expect(r.matches).toBe(false);
   });
 });
+
+describe('parseOcrRows — decimal sizes in the name (0.1.14)', () => {
+  it('keeps "8.4OZ" on the first Red Bull line instead of dropping the 8', () => {
+    // The user's complaint, 2026-12-01: his phone draft read "RED BULL"
+    // with no size. The old \b\d+\b cleanup stripped the "8" from
+    // "8.4OZ" (a standalone integer bounded by the decimal point).
+    const lines = parseOcrRows([
+      'RB1718 2 48 RED BULL 8.4OZ LS $45.99 $2.40 $8.00 $0.00 $80.78',
+      '611269991000',
+    ]);
+    expect(lines).toHaveLength(1);
+    expect(lines[0].name).toBe('RED BULL 8.4OZ LS');
+    expect(lines[0].qty).toBe(48);
+    expect(lines[0].unitCostCents).toBe(168);
+    expect(lines[0].barcode).toBe('611269991000');
+  });
+
+  it('normalizes Vision’s O-as-0 read "8.40Z" back to "8.4OZ"', () => {
+    const lines = parseOcrRows([
+      'RB1718 2 48 RED BULL 8.40Z LS $45.99 $2.40 $8.00 $0.00 $80.78',
+      '611269991000',
+    ]);
+    expect(lines).toHaveLength(1);
+    expect(lines[0].name).toBe('RED BULL 8.4OZ LS');
+  });
+
+  it('does not mistake the size’s 8 for the quantity when only one qty is present', () => {
+    const lines = parseOcrRows([
+      'RB1718 48 RED BULL 8.4OZ LS $45.99 $2.40 $8.00 $0.00 $80.78',
+      '611269991000',
+    ]);
+    expect(lines).toHaveLength(1);
+    expect(lines[0].qty).toBe(48);
+    expect(lines[0].name).toBe('RED BULL 8.4OZ LS');
+  });
+
+  it('does not treat Vision’s "8.40Z" size as a money value when rows are split across lines', () => {
+    // parseOcrText flushes a buffered row when a money value appears —
+    // "8.40" looks like $8.40, so without the guard the description line
+    // flushed early and the money line parsed alone (no line at all).
+    const inv = parseOcrText(
+      [
+        'Red Bull Distribution Company Inc.',
+        'Invoice: 2039427858',
+        'RB1718 2 48 RED BULL 8.40Z LS',
+        '45.99 2.40 8.00 0.00 80.78',
+        '611269991000',
+      ].join('\n'),
+    );
+    expect(inv.lines).toHaveLength(1);
+    expect(inv.lines[0].name).toBe('RED BULL 8.4OZ LS');
+    expect(inv.lines[0].qty).toBe(48);
+    expect(inv.lines[0].unitCostCents).toBe(168);
+  });
+});

@@ -157,9 +157,10 @@ describe('Google Vision invoice read (0.1.10)', () => {
       '611269716467',
     ]);
     expect(lines.map((l) => l.name)).toEqual([
-      // Pre-existing parser quirk, unchanged here: the \b\d+\b cleanup
-      // in parseOcrRows drops the "8" from "8.4OZ" (same in v0.1.10).
-      'RED BULL .4OZ LS',
+      // v0.1.14: the size survives now — the old \b\d+\b cleanup dropped
+      // the "8" from "8.4OZ" and the first line read "RED BULL" with no
+      // size at all on the user's phone.
+      'RED BULL 8.4OZ LS',
       'W PEACH 12OZ',
       'ICED 12OZ',
       'APPLE 12OZ LS',

@@ -132,7 +132,7 @@ export function parseOcrRows(rows: string[]): InvoiceLineInput[] {
     // least 2 money values, qty 1–999, and a unit cost between $0.05 and
     // $200. Rows failing these are dropped — a wrong draft line is worse
     // than no draft line, and the draft is review-only either way.
-    const moneys = [...line.matchAll(/(\d{1,3}(?:,\d{3})*\.\d{2})/g)].map((m) =>
+    const moneys = [...line.matchAll(/(\d{1,3}(?:,\d{3})*\.\d{2})(?![A-Za-z])/g)].map((m) =>
       Number(m[1].replace(/,/g, '')),
     );
     // OCR also mangles money into dollar-prefixed integers ("$58.71" →
@@ -144,8 +144,10 @@ export function parseOcrRows(rows: string[]): InvoiceLineInput[] {
       [...line.matchAll(/\$\s*\d{1,3}(?:,\d{3})*(?!\.\d)/g)].length;
     if (moneyishCount < 2 || moneys.length < 1) continue;
     const total = moneys[moneys.length - 1];
-    // Head = everything before the first money value.
-    const firstMoneyIdx = line.search(/\d{1,3}(?:,\d{3})*\.\d{2}/);
+    // Head = everything before the first money value. A decimal size
+    // ("8.40Z") is not money — the (?![A-Za-z]) guard above is what keeps
+    // the head from being cut off at the size (v0.1.14).
+    const firstMoneyIdx = line.search(/\d{1,3}(?:,\d{3})*\.\d{2}(?![A-Za-z])/);
     const head = line.slice(0, firstMoneyIdx).trim();
     // Quantities live right after the item code: "RB1718 2 48 …" → cases 2,
     // units 48. Reading ints from the whole head misfires on TSV rows,
@@ -155,7 +157,10 @@ export function parseOcrRows(rows: string[]): InvoiceLineInput[] {
     const qtyRegion = codeMatch
       ? head.slice(codeMatch.index! + codeMatch[0].length)
       : head;
-    const intTokens = [...qtyRegion.matchAll(/\b(\d+)\b/g)].map((m) => m[1]);
+    // An integer that is the whole part of a decimal size ("8" in "8.4OZ")
+    // is not a quantity — exclude it, or a row with only one quantity
+    // would take the size's "8" as its units.
+    const intTokens = [...qtyRegion.matchAll(/\b(\d+)\b(?!\.\d)/g)].map((m) => m[1]);
     const ints = intTokens.map(Number);
     if (ints.length === 0 || !Number.isFinite(total) || total <= 0) continue;
     const qty = ints.length >= 2 ? ints[1] : ints[0];
@@ -174,10 +179,17 @@ export function parseOcrRows(rows: string[]): InvoiceLineInput[] {
       : head;
     let desc = descSource
       .replace(/^[A-Za-z]{1,4}[\d-]{2,}\s+/, '')
-      .replace(/\b\d+\b/g, ' ')
+      // Strip stray integers from the description (leaked quantities), but
+      // never the whole part of a decimal size: "8.4OZ" must keep its "8"
+      // (v0.1.14 — the old strip dropped it and the first line read
+      // "RED BULL" with no size at all).
+      .replace(/\b\d+\b(?!\.\d)/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
     desc = cleanDescription(desc);
+    // Vision reads the letter O in a size as the digit 0 ("8.4OZ" →
+    // "8.40Z"). A decimal size ending in 0Z is unmistakably that misread.
+    desc = desc.replace(/(\d\.\d)0(Z)\b/gi, '$1O$2');
     if (!/[A-Za-z]{3,}/.test(desc)) continue;
     // Barcode: a 12-digit token in this line, or the bare line after it.
     const inLineBarcode = line.match(/\b(\d{12})\b/);
@@ -240,7 +252,9 @@ export function parseOcrText(text: string): ExtractedInvoice {
       continue;
     }
     buf = buf ? `${buf} ${line}` : line;
-    if (/\d+\.\d{2}/.test(line)) flush();
+    // A decimal size ("8.40Z") is not money — without the guard the
+    // description line flushes early and its money line parses alone.
+    if (/\d+\.\d{2}(?![A-Za-z])/.test(line)) flush();
   }
   flush();
 

@@ -247,6 +247,10 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
       // iPhone HEIC photo silently fell back to the phone reader and the
       // user got a garbage draft while being told the scan worked).
       let reader: 'openai' | 'vision' | 'phone' = 'phone';
+      // The grouped rows the winning reader produced — returned in the
+      // response so a bad draft can be traced to its rows (v0.1.14: the
+      // first line lost its "8.4OZ" and the rows show where it went).
+      let rows: string[] | undefined;
       // OpenAI's own totals, when the vision model read them — more
       // reliable than scraping them out of OCR text.
       let reconOverride: { expectedTotalCents: number | null; expectedUnits: number | null } | null = null;
@@ -287,6 +291,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
               extracted = { supplier, invoiceNumber, lines: visionLines };
               reconText = vision.text;
               reader = 'vision';
+              rows = vision.rows;
             }
           } catch (e) {
             console.warn('[invoice] Vision read failed, falling back to phone OCR:', e);
@@ -305,6 +310,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
               lines: parseOcrRows(body.ocrRows),
             };
             reconText = rowsText;
+            rows = body.ocrRows;
             if (extracted.lines.length === 0) {
               throw new Error(
                 'No invoice lines could be read from this photo. Try a closer, well-lit shot of the full invoice, or enter the lines manually.',
@@ -381,6 +387,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
         // (not the phone's own OCR text) in "What was read from the photo".
         reader,
         rawText: reconText,
+        rows,
         reconciliation: reconOverride
           ? {
               expectedTotalCents: reconOverride.expectedTotalCents,
