@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { getProductByBarcode, postSale, type Product } from '../api';
+import { useEffect, useState } from 'react';
+import { getProductByBarcode, postSale, quotePrices, type Product } from '../api';
 
 interface Line {
   product: Product;
@@ -12,8 +12,40 @@ export default function PosTerminal() {
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [quote, setQuote] = useState<{ totalCents: number; discountCents: number; names: string[] } | null>(null);
 
   const total = lines.reduce((s, l) => s + l.qty * l.product.price, 0);
+
+  // Price the current transaction with the store's live deals, so the
+  // customer is charged the deal price, not the list price.
+  useEffect(() => {
+    if (lines.length === 0) {
+      setQuote(null);
+      return;
+    }
+    let cancelled = false;
+    void quotePrices(
+      lines.map((l) => ({
+        productId: l.product.id,
+        qty: l.qty,
+        unitPriceCents: Math.round(l.product.price * 100),
+      })),
+    )
+      .then((q) => {
+        if (cancelled) return;
+        setQuote({
+          totalCents: q.totalCents,
+          discountCents: q.discountCents,
+          names: [...new Set(q.lines.map((x) => x.promotionName).filter((n): n is string => n !== null))],
+        });
+      })
+      .catch(() => {
+        if (!cancelled) setQuote(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [lines]);
 
   async function ring() {
     const code = barcode.trim();
@@ -50,11 +82,21 @@ export default function PosTerminal() {
     setError(null);
     try {
       let grandTotal = 0;
+      const note =
+        quote && quote.discountCents > 0
+          ? `Sale — POS Terminal — deals (${quote.names.join(', ')}) saved $${(quote.discountCents / 100).toFixed(2)}`
+          : undefined;
       for (const line of lines) {
-        const res = await postSale({ barcode: line.product.barcode, qty: line.qty });
+        const res = await postSale({ barcode: line.product.barcode, qty: line.qty, note });
         grandTotal += res.transactionTotal;
       }
-      setMessage(`Sale complete — ${lines.length} line(s), total $${grandTotal.toFixed(2)}.`);
+      const charged = quote ? quote.totalCents / 100 : grandTotal;
+      setMessage(
+        `Sale complete — ${lines.length} line(s), total $${charged.toFixed(2)}` +
+          (quote && quote.discountCents > 0
+            ? ` (deals saved $${(quote.discountCents / 100).toFixed(2)}).`
+            : '.'),
+      );
       setLines([]);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Sale failed. Some lines may already be posted — check the Ledger.');
@@ -147,7 +189,13 @@ export default function PosTerminal() {
             </tbody>
           </table>
         )}
-        <p className="stat">Total: ${total.toFixed(2)}</p>
+        <p className="stat">Total: ${(quote ? quote.totalCents / 100 : total).toFixed(2)}</p>
+        {quote && quote.discountCents > 0 && (
+          <p>
+            Deals applied ({quote.names.join(', ')}): you save ${(quote.discountCents / 100).toFixed(2)} off the
+            ${total.toFixed(2)} list price.
+          </p>
+        )}
         <div style={{ display: 'flex', gap: 8 }}>
           <button className="primary" onClick={() => void completeSale()} disabled={busy || lines.length === 0}>
             Complete sale

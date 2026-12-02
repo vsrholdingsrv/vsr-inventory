@@ -384,6 +384,8 @@ export async function postSale(input: {
   barcode: string;
   qty: number;
   storeId?: string;
+  /** Optional note, e.g. the deal that discounted this sale. */
+  note?: string;
 }): Promise<SaleResult> {
   const { product, storeId } = await resolveProduct(input.barcode, input.storeId);
   const res = await request<{ movement: MovementRow; onHand: number }>('/api/movements', {
@@ -394,7 +396,7 @@ export async function postSale(input: {
       type: 'sale',
       qty: input.qty,
       costCents: Math.round(product.cost * 100),
-      note: 'Sale — Scan / POS Terminal',
+      note: input.note ?? 'Sale — Scan / POS Terminal',
     }),
   });
   const productsById = new Map([[product.id, { ...product, cost_cents: Math.round(product.cost * 100), price_cents: Math.round(product.price * 100) } as ProductRow]]);
@@ -737,4 +739,402 @@ export async function postCycleCount(input: {
     storeId,
     createdAt: new Date().toISOString(),
   };
+}
+
+/* -------------------------------------------------------- v0.2.0: back office */
+
+export interface Promotion {
+  id: string;
+  store_id: string;
+  product_id: string;
+  name: string;
+  type: 'multibuy' | 'bogo' | 'percent_off';
+  buy_qty: number;
+  free_qty: number;
+  pay_cents: number | null;
+  pct_off: number | null;
+  starts_at: string | null;
+  ends_at: string | null;
+  active: boolean;
+}
+
+export interface PricedLine {
+  product_id: string;
+  qty: number;
+  unitPriceCents: number;
+  totalCents: number;
+  discountCents: number;
+  promotionId: string | null;
+  promotionName: string | null;
+}
+
+export async function getPromotions(storeId?: string): Promise<Promotion[]> {
+  const sid = await defaultStoreId(storeId);
+  return request<Promotion[]>(`/api/promotions?storeId=${encodeURIComponent(sid)}`);
+}
+
+export async function createPromotion(input: {
+  storeId?: string;
+  productId: string;
+  name: string;
+  type: Promotion['type'];
+  buyQty?: number;
+  freeQty?: number;
+  payCents?: number;
+  pctOff?: number;
+}): Promise<Promotion> {
+  const sid = await defaultStoreId(input.storeId);
+  return request<Promotion>('/api/promotions', {
+    method: 'POST',
+    body: JSON.stringify({
+      storeId: sid,
+      productId: input.productId,
+      name: input.name,
+      type: input.type,
+      buyQty: input.buyQty ?? 1,
+      freeQty: input.freeQty ?? 0,
+      payCents: input.payCents,
+      pctOff: input.pctOff,
+    }),
+  });
+}
+
+export async function togglePromotion(id: string, active: boolean): Promise<Promotion> {
+  return request<Promotion>(`/api/promotions/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ active }),
+  });
+}
+
+export async function quotePrices(
+  lines: { productId: string; qty: number; unitPriceCents: number }[],
+  storeId?: string,
+): Promise<{ lines: PricedLine[]; totalCents: number; discountCents: number }> {
+  const sid = await defaultStoreId(storeId);
+  return request('/api/promotions/quote', {
+    method: 'POST',
+    body: JSON.stringify({ storeId: sid, lines }),
+  });
+}
+
+/* ------------------------------------------------------------ price book */
+
+export async function pushPriceBook(
+  items: { productId: string; priceCents: number }[],
+  storeId?: string,
+): Promise<{ pushedCount: number; items: { productId: string; name: string; barcode: string; priceCents: number }[] }> {
+  const sid = await defaultStoreId(storeId);
+  return request('/api/commander/price-book/push', {
+    method: 'POST',
+    body: JSON.stringify({ storeId: sid, items }),
+  });
+}
+
+/* ------------------------------------------------------------------- fuel */
+
+export interface FuelTank {
+  id: string;
+  store_id: string;
+  grade: string;
+  capacity_gallons: string | number;
+  current_gallons: string | number;
+  last_reading_gallons?: string | number | null;
+  last_reading_at?: string | null;
+}
+
+export async function getFuelTanks(storeId?: string): Promise<FuelTank[]> {
+  const sid = await defaultStoreId(storeId);
+  return request<FuelTank[]>(`/api/fuel/tanks?storeId=${encodeURIComponent(sid)}`);
+}
+
+export async function createFuelTank(input: {
+  grade: string;
+  capacityGallons: number;
+  currentGallons?: number;
+  storeId?: string;
+}): Promise<FuelTank> {
+  const sid = await defaultStoreId(input.storeId);
+  return request<FuelTank>('/api/fuel/tanks', {
+    method: 'POST',
+    body: JSON.stringify({
+      storeId: sid,
+      grade: input.grade,
+      capacityGallons: input.capacityGallons,
+      currentGallons: input.currentGallons ?? 0,
+    }),
+  });
+}
+
+export async function recordFuelDelivery(input: {
+  tankId: string;
+  gallons: number;
+  costCents: number;
+  bolNumber?: string;
+  supplier?: string;
+  storeId?: string;
+}): Promise<{ delivery: unknown; newLevel: number }> {
+  const sid = await defaultStoreId(input.storeId);
+  return request('/api/fuel/deliveries', {
+    method: 'POST',
+    body: JSON.stringify({
+      storeId: sid,
+      tankId: input.tankId,
+      gallons: input.gallons,
+      costCents: input.costCents,
+      bolNumber: input.bolNumber,
+      supplier: input.supplier,
+    }),
+  });
+}
+
+export async function recordFuelReading(input: {
+  tankId: string;
+  gallons: number;
+}): Promise<{ reading: unknown; bookLevelGallons: number; varianceGallons: number }> {
+  return request('/api/fuel/readings', {
+    method: 'POST',
+    body: JSON.stringify({ tankId: input.tankId, gallons: input.gallons, source: 'gauge' }),
+  });
+}
+
+/* ---------------------------------------------------------------- lottery */
+
+export interface LotteryGame {
+  id: string;
+  game_number: string;
+  name: string;
+  ticket_price_cents: number;
+  tickets_per_pack: number;
+}
+
+export interface LotteryPack {
+  id: string;
+  store_id: string;
+  game_id: string;
+  pack_number: string;
+  status: 'active' | 'settled' | 'returned';
+  tickets_sold: number;
+  game_number: string;
+  game_name: string;
+  ticket_price_cents: number;
+  tickets_per_pack: number;
+  tickets_remaining: number;
+  remaining_value_cents: number;
+  sold_value_cents: number;
+}
+
+export async function getLotteryGames(): Promise<LotteryGame[]> {
+  return request<LotteryGame[]>('/api/lottery/games');
+}
+
+export async function createLotteryGame(input: {
+  gameNumber: string;
+  name: string;
+  ticketPriceCents: number;
+  ticketsPerPack: number;
+}): Promise<LotteryGame> {
+  return request<LotteryGame>('/api/lottery/games', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function getLotteryPacks(storeId?: string): Promise<LotteryPack[]> {
+  const sid = await defaultStoreId(storeId);
+  return request<LotteryPack[]>(`/api/lottery/packs?storeId=${encodeURIComponent(sid)}`);
+}
+
+export async function activateLotteryPack(input: {
+  gameId: string;
+  packNumber: string;
+  storeId?: string;
+}): Promise<LotteryPack> {
+  const sid = await defaultStoreId(input.storeId);
+  return request<LotteryPack>('/api/lottery/packs', {
+    method: 'POST',
+    body: JSON.stringify({ storeId: sid, gameId: input.gameId, packNumber: input.packNumber }),
+  });
+}
+
+export async function sellLotteryTickets(
+  packId: string,
+  tickets: number,
+): Promise<{ pack: LotteryPack; ticketsSold: number; soldValueCents: number }> {
+  return request(`/api/lottery/packs/${encodeURIComponent(packId)}/sell`, {
+    method: 'POST',
+    body: JSON.stringify({ tickets }),
+  });
+}
+
+export async function settleLotteryPack(
+  packId: string,
+): Promise<{ pack: LotteryPack; soldValueCents: number }> {
+  return request(`/api/lottery/packs/${encodeURIComponent(packId)}/settle`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+/* --------------------------------------------------------------- ordering */
+
+export interface Supplier {
+  id: string;
+  name: string;
+  contact?: string | null;
+  phone?: string | null;
+  email?: string | null;
+}
+
+export interface PurchaseOrder {
+  id: string;
+  store_id: string;
+  supplier_id: string;
+  supplier_name: string;
+  status: 'draft' | 'sent' | 'received' | 'cancelled';
+  total_cost_cents: number;
+  line_count: number;
+  created_at: string;
+  lines?: { product_id: string; product_name: string; barcode: string; qty: number; unit_cost_cents: number }[];
+}
+
+export async function getSuppliers(): Promise<Supplier[]> {
+  return request<Supplier[]>('/api/ordering/suppliers');
+}
+
+export async function createSupplier(input: {
+  name: string;
+  contact?: string;
+  phone?: string;
+  email?: string;
+}): Promise<Supplier> {
+  return request<Supplier>('/api/ordering/suppliers', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function getPurchaseOrders(storeId?: string): Promise<PurchaseOrder[]> {
+  const sid = await defaultStoreId(storeId);
+  return request<PurchaseOrder[]>(`/api/ordering/purchase-orders?storeId=${encodeURIComponent(sid)}`);
+}
+
+export async function createPurchaseOrder(input: {
+  supplierId: string;
+  lines: { productId: string; qty: number; unitCostCents: number }[];
+  storeId?: string;
+}): Promise<PurchaseOrder> {
+  const sid = await defaultStoreId(input.storeId);
+  return request<PurchaseOrder>('/api/ordering/purchase-orders', {
+    method: 'POST',
+    body: JSON.stringify({ storeId: sid, supplierId: input.supplierId, lines: input.lines }),
+  });
+}
+
+export async function sendPurchaseOrder(id: string): Promise<PurchaseOrder> {
+  return request<PurchaseOrder>(`/api/ordering/purchase-orders/${encodeURIComponent(id)}/send`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export async function receivePurchaseOrder(id: string): Promise<{ receivedLines: number }> {
+  return request(`/api/ordering/purchase-orders/${encodeURIComponent(id)}/receive`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export async function getOrderSuggestions(storeId?: string): Promise<{
+  product_id: string;
+  barcode: string;
+  name: string;
+  cost_cents: number;
+  par_qty: number;
+  reorder_point: number;
+  on_hand: number;
+  suggested_qty: number;
+}[]> {
+  const sid = await defaultStoreId(storeId);
+  return request(`/api/ordering/suggest?storeId=${encodeURIComponent(sid)}`);
+}
+
+/* ------------------------------------------------------------ daily close */
+
+export interface DailyClose {
+  id: string;
+  store_id: string;
+  close_date: string;
+  expected_sales_cents: number;
+  counted_cash_cents: number;
+  card_cents: number;
+  lottery_cents: number;
+  over_short_cents: number;
+  notes?: string | null;
+}
+
+export async function getDailyCloses(storeId?: string): Promise<DailyClose[]> {
+  const sid = await defaultStoreId(storeId);
+  return request<DailyClose[]>(`/api/daily-closes?storeId=${encodeURIComponent(sid)}`);
+}
+
+export async function createDailyClose(input: {
+  closeDate: string;
+  countedCashCents: number;
+  cardCents?: number;
+  lotteryCents?: number;
+  notes?: string;
+  storeId?: string;
+}): Promise<DailyClose> {
+  const sid = await defaultStoreId(input.storeId);
+  return request<DailyClose>('/api/daily-closes', {
+    method: 'POST',
+    body: JSON.stringify({
+      storeId: sid,
+      closeDate: input.closeDate,
+      countedCashCents: input.countedCashCents,
+      cardCents: input.cardCents ?? 0,
+      lotteryCents: input.lotteryCents ?? 0,
+      notes: input.notes,
+    }),
+  });
+}
+
+/* ---------------------------------------------------------------- billing */
+
+export interface BillingPlan {
+  plan: 'core' | 'pro';
+  name: string;
+  priceRangeCents: [number, number];
+  priceRange: string;
+  features: string[];
+}
+
+export interface Subscription {
+  id: string;
+  store_id: string;
+  plan: 'core' | 'pro';
+  price_cents: number;
+  status: string;
+  started_at: string;
+}
+
+export async function getBillingPlans(): Promise<BillingPlan[]> {
+  return request<BillingPlan[]>('/api/billing/plans');
+}
+
+export async function getSubscription(storeId?: string): Promise<Subscription | null> {
+  const sid = await defaultStoreId(storeId);
+  return request<Subscription | null>(`/api/billing/${encodeURIComponent(sid)}`);
+}
+
+export async function subscribe(input: {
+  plan: 'core' | 'pro';
+  priceCents: number;
+  storeId?: string;
+}): Promise<Subscription & { payment: string; paymentNote: string }> {
+  const sid = await defaultStoreId(input.storeId);
+  return request('/api/billing/subscribe', {
+    method: 'POST',
+    body: JSON.stringify({ storeId: sid, plan: input.plan, priceCents: input.priceCents }),
+  });
 }

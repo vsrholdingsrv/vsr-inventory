@@ -62,13 +62,27 @@ export interface IngestResult {
   unmatchedLines: UnmatchedLine[];
 }
 
+export interface PriceBookPushItem {
+  upc: string;
+  priceCents: number;
+}
+
+export interface PriceBookPushAck {
+  upc: string;
+  priceCents: number;
+  acked: boolean;
+}
+
 /**
  * The contract any Commander connector — simulated or real — must satisfy.
  * ingestTransaction must be idempotent on transactionId: a replayed
  * transaction returns { accepted: false, duplicate: true } and posts nothing.
+ * pushPriceBook sends shelf prices TO the register (the reverse of
+ * pullPriceBook); the real connector sends them over NAXML/CGI.
  */
 export interface CommanderConnector {
   pullPriceBook(): Promise<PriceBookItem[]>;
+  pushPriceBook(items: PriceBookPushItem[]): Promise<PriceBookPushAck[]>;
   ingestTransaction(tx: CommanderTransaction): Promise<IngestResult>;
 }
 
@@ -258,6 +272,8 @@ export function ingestVerifoneTransaction(
  */
 export class SimulatedCommanderConnector implements CommanderConnector {
   private readonly seen = new Set<string>();
+  /** Prices pushed to the simulated register (upc -> priceCents). */
+  private readonly registerPrices = new Map<string, number>();
   private readonly getOnHandByUpc: (
     storeId: string,
   ) => ReadonlyMap<string, number>;
@@ -278,7 +294,21 @@ export class SimulatedCommanderConnector implements CommanderConnector {
 
   async pullPriceBook(): Promise<PriceBookItem[]> {
     // Return copies so callers cannot mutate the shared simulated book.
-    return SIMULATED_PRICE_BOOK.map((item) => ({ ...item }));
+    // Prices pushed to the register override the book's printed price,
+    // the way a real Commander would report them after a push.
+    return SIMULATED_PRICE_BOOK.map((item) => ({
+      ...item,
+      priceCents: this.registerPrices.get(item.upc) ?? item.priceCents,
+    }));
+  }
+
+  async pushPriceBook(items: PriceBookPushItem[]): Promise<PriceBookPushAck[]> {
+    // Simulated register: record the price and acknowledge every item.
+    // The real connector will send these over NAXML/CGI instead.
+    return items.map((item) => {
+      this.registerPrices.set(item.upc, item.priceCents);
+      return { upc: item.upc, priceCents: item.priceCents, acked: true };
+    });
   }
 
   async ingestTransaction(tx: CommanderTransaction): Promise<IngestResult> {

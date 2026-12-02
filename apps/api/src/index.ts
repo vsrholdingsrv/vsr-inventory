@@ -10,6 +10,12 @@ import { movementsRouter } from './routes/movements';
 import { commanderRouter } from './routes/commander';
 import { invoicesRouter } from './routes/invoices';
 import { dashboardRouter } from './routes/dashboard';
+import { promotionsRouter } from './routes/promotions';
+import { fuelRouter } from './routes/fuel';
+import { lotteryRouter } from './routes/lottery';
+import { orderingRouter } from './routes/ordering';
+import { dailyCloseRouter } from './routes/dailyClose';
+import { billingRouter } from './routes/billing';
 
 export const app = express();
 
@@ -26,6 +32,12 @@ app.use('/api/movements', movementsRouter(pool));
 app.use('/api/commander', commanderRouter(pool));
 app.use('/api/invoices', invoicesRouter(pool));
 app.use('/api/dashboard', dashboardRouter(pool));
+app.use('/api/promotions', promotionsRouter(pool));
+app.use('/api/fuel', fuelRouter(pool));
+app.use('/api/lottery', lotteryRouter(pool));
+app.use('/api/ordering', orderingRouter(pool));
+app.use('/api/daily-closes', dailyCloseRouter(pool));
+app.use('/api/billing', billingRouter(pool));
 
 // 404 for unknown API routes.
 app.use('/api', (_req: Request, res: Response) => {

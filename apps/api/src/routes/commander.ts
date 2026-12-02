@@ -7,6 +7,8 @@ import {
   ingestVerifoneTransaction,
   SimulatedCommanderConnector,
 } from '../commander';
+import { applyPromotions, totalDiscount } from '../promotions';
+import { rowToPromotion } from './promotions';
 import { isPgForeignKeyViolation, withTransaction } from '../db';
 
 const transactionSchema = z.object({
@@ -25,6 +27,20 @@ const transactionSchema = z.object({
     .min(1),
   totalCents: z.number().int().min(0),
   occurredAt: z.string().optional(),
+});
+
+const pushSchema = z.object({
+  /** Store whose register receives the prices. */
+  storeId: z.string().uuid(),
+  /** Shelf prices to push: product + new price in cents. */
+  items: z
+    .array(
+      z.object({
+        productId: z.string().uuid(),
+        priceCents: z.number().int().min(0),
+      }),
+    )
+    .min(1),
 });
 
 const importSchema = z.object({
@@ -126,6 +142,92 @@ export function commanderRouter(pool: Pool): Router {
     } catch (err) {
       if (err instanceof z.ZodError) {
         res.status(400).json({ error: 'Invalid import request', details: err.issues });
+        return;
+      }
+      next(err);
+    }
+  });
+
+  /**
+   * POST /api/commander/price-book/push — send shelf prices TO the register.
+   * Updates the store's price book, pushes the prices to the Commander
+   * (simulated until Horizon certification), and records the audit row.
+   * Prices the register does not know are rejected, never silently added:
+   * the product must already exist in the catalog.
+   */
+  router.post('/price-book/push', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const body = pushSchema.parse(req.body);
+      const { rows: stores } = await pool.query(
+        `SELECT id FROM stores WHERE id = $1::uuid`,
+        [body.storeId],
+      );
+      if (stores.length === 0) {
+        res.status(404).json({ error: 'Store not found' });
+        return;
+      }
+      const { rows: products } = await pool.query<{
+        id: string;
+        barcode: string;
+        name: string;
+      }>(
+        `SELECT id, barcode, name FROM products WHERE id = ANY($1::uuid[])`,
+        [body.items.map((i) => i.productId)],
+      );
+      const byId = new Map(products.map((p) => [p.id, p]));
+      const unknown = body.items.filter((i) => !byId.has(i.productId));
+      if (unknown.length > 0) {
+        res.status(404).json({
+          error: `${unknown.length} product(s) not in the catalog — push only prices for products that exist`,
+        });
+        return;
+      }
+      const acks = await connector.pushPriceBook(
+        body.items.map((i) => ({
+          upc: byId.get(i.productId)!.barcode,
+          priceCents: i.priceCents,
+        })),
+      );
+      await withTransaction(async (client) => {
+        for (const item of body.items) {
+          await client.query(
+            `INSERT INTO product_stores (store_id, product_id, price_cents)
+             VALUES ($1, $2, $3)
+             ON CONFLICT (store_id, product_id) DO UPDATE SET price_cents = EXCLUDED.price_cents, updated_at = now()`,
+            [body.storeId, item.productId, item.priceCents],
+          );
+          // Keep the catalog's own price in step when it matches the push.
+          await client.query(
+            `UPDATE products SET price_cents = $1, updated_at = now() WHERE id = $2::uuid`,
+            [item.priceCents, item.productId],
+          );
+        }
+        await client.query(
+          `INSERT INTO price_book_pushes
+             (store_id, source, pushed_count, detail)
+           VALUES ($1, 'commander-simulated', $2, $3)`,
+          [
+            body.storeId,
+            acks.length,
+            JSON.stringify({
+              items: acks.map((a) => ({ upc: a.upc, priceCents: a.priceCents, acked: a.acked })),
+            }),
+          ],
+        );
+      });
+      res.json({
+        pushed: acks,
+        pushedCount: acks.length,
+        items: body.items.map((i) => ({
+          productId: i.productId,
+          name: byId.get(i.productId)!.name,
+          barcode: byId.get(i.productId)!.barcode,
+          priceCents: i.priceCents,
+        })),
+      });
+    } catch (err) {
+      if (err instanceof z.ZodError) {
+        res.status(400).json({ error: 'Invalid push request', details: err.issues });
         return;
       }
       next(err);
@@ -256,7 +358,45 @@ export function commanderRouter(pool: Pool): Router {
           );
         }
 
-        return ingest;
+        // Promotions: price the posted lines with the store's live deals
+        // and charge the discounted total, not the list total. The
+        // discount is stored on the transaction so the daily close can
+        // reconcile it; unmatched lines were never rung, so they take no
+        // discount. With no live promotions this is a no-op.
+        const { rows: promoRows } = await client.query(
+          `SELECT * FROM promotions WHERE store_id = $1::uuid AND active = TRUE`,
+          [tx.storeId],
+        );
+        const priceByUpc = new Map(tx.lines.map((l) => [l.upc, l.priceCents]));
+        const priced = applyPromotions(
+          ingest.postedLines.map((l) => ({
+            product_id: productByUpc.get(l.upc)?.productId ?? '',
+            qty: l.qty,
+            unitPriceCents: priceByUpc.get(l.upc) ?? 0,
+          })),
+          promoRows.map(rowToPromotion),
+        );
+        const discountCents = totalDiscount(priced);
+        const chargedTotalCents = Math.max(0, tx.totalCents - discountCents);
+        await client.query(
+          `UPDATE pos_transactions SET total_cents = $1, discount_cents = $2
+            WHERE transaction_id = $3`,
+          [chargedTotalCents, discountCents, tx.transactionId],
+        );
+
+        return {
+          ...ingest,
+          discountCents,
+          chargedTotalCents,
+          appliedPromotions: priced
+            .filter((l) => l.promotionId)
+            .map((l) => ({
+              productId: l.product_id,
+              promotionId: l.promotionId,
+              promotionName: l.promotionName,
+              discountCents: l.discountCents,
+            })),
+        };
       });
 
       res.status(result.duplicate ? 200 : 201).json(result);

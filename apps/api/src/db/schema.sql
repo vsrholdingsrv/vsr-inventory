@@ -213,3 +213,176 @@ FROM product_stores ps
 JOIN products p ON p.id = ps.product_id
 LEFT JOIN store_product_on_hand oh
   ON oh.store_id = ps.store_id AND oh.product_id = ps.product_id;
+
+-- ============================================================ v0.2.0: back office
+-- Price book pushes, promotions, fuel, lottery, ordering, daily close,
+-- billing. All tables are additive; nothing above changes behaviour.
+-- The live Commander feed is still SIMULATED — pushes are recorded and
+-- acknowledged by the simulated connector until Horizon certification
+-- lands, at which point the real connector sends them over NAXML/CGI.
+
+-- Reorder point per stocked product (drives low-stock alerts and order
+-- suggestions). 0 = not set.
+ALTER TABLE product_stores
+  ADD COLUMN IF NOT EXISTS reorder_point INTEGER NOT NULL DEFAULT 0
+  CHECK (reorder_point >= 0);
+
+-- Discount recorded on a POS transaction when a promotion applied.
+ALTER TABLE pos_transactions
+  ADD COLUMN IF NOT EXISTS discount_cents INTEGER NOT NULL DEFAULT 0
+  CHECK (discount_cents >= 0);
+
+-- ------------------------------------------------------------ promotions
+-- One promotion = one deal on one product at one store.
+-- type: 'multibuy' (buy buy_qty for pay_cents), 'bogo' (buy buy_qty,
+-- get free_qty free), 'percent_off' (pct_off percent off the line).
+CREATE TABLE IF NOT EXISTS promotions (
+  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  store_id    UUID NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+  product_id  UUID NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+  name        TEXT NOT NULL,
+  type        TEXT NOT NULL CHECK (type IN ('multibuy', 'bogo', 'percent_off')),
+  buy_qty     INTEGER NOT NULL DEFAULT 1 CHECK (buy_qty > 0),
+  free_qty    INTEGER NOT NULL DEFAULT 0 CHECK (free_qty >= 0),
+  pay_cents   INTEGER CHECK (pay_cents IS NULL OR pay_cents >= 0),
+  pct_off     NUMERIC(5,2) CHECK (pct_off IS NULL OR (pct_off > 0 AND pct_off <= 100)),
+  starts_at   TIMESTAMPTZ,
+  ends_at     TIMESTAMPTZ,
+  active      BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_promotions_store_product
+  ON promotions (store_id, product_id, active);
+
+-- -------------------------------------------------------- price_book_pushes
+-- Audit row for every price push TO the register (the reverse of
+-- price_book_imports, which pulls FROM it).
+CREATE TABLE IF NOT EXISTS price_book_pushes (
+  id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  store_id      UUID REFERENCES stores(id) ON DELETE SET NULL,
+  source        TEXT NOT NULL DEFAULT 'commander-simulated',
+  pushed_count  INTEGER NOT NULL DEFAULT 0 CHECK (pushed_count >= 0),
+  detail        JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- ------------------------------------------------------------------- fuel
+CREATE TABLE IF NOT EXISTS fuel_tanks (
+  id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  store_id        UUID NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+  grade           TEXT NOT NULL,               -- e.g. 'Regular', 'Midgrade', 'Premium', 'Diesel'
+  capacity_gallons NUMERIC(10,2) NOT NULL CHECK (capacity_gallons > 0),
+  current_gallons NUMERIC(10,2) NOT NULL DEFAULT 0 CHECK (current_gallons >= 0),
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (store_id, grade)
+);
+
+CREATE TABLE IF NOT EXISTS fuel_deliveries (
+  id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  store_id       UUID NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+  tank_id        UUID NOT NULL REFERENCES fuel_tanks(id) ON DELETE CASCADE,
+  bol_number     TEXT,                          -- bill of lading number
+  supplier       TEXT,
+  gallons        NUMERIC(10,2) NOT NULL CHECK (gallons > 0),
+  cost_cents     INTEGER NOT NULL CHECK (cost_cents >= 0),
+  delivered_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS fuel_readings (
+  id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  tank_id      UUID NOT NULL REFERENCES fuel_tanks(id) ON DELETE CASCADE,
+  gallons      NUMERIC(10,2) NOT NULL CHECK (gallons >= 0),
+  source       TEXT NOT NULL DEFAULT 'gauge',  -- 'gauge' | 'delivery' | 'adjustment'
+  recorded_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- ---------------------------------------------------------------- lottery
+CREATE TABLE IF NOT EXISTS lottery_games (
+  id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  game_number       TEXT NOT NULL UNIQUE,
+  name              TEXT NOT NULL,
+  ticket_price_cents INTEGER NOT NULL CHECK (ticket_price_cents > 0),
+  tickets_per_pack  INTEGER NOT NULL CHECK (tickets_per_pack > 0),
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS lottery_packs (
+  id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  store_id     UUID NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+  game_id      UUID NOT NULL REFERENCES lottery_games(id) ON DELETE CASCADE,
+  pack_number  TEXT NOT NULL,
+  status       TEXT NOT NULL DEFAULT 'active'
+               CHECK (status IN ('active', 'settled', 'returned')),
+  tickets_sold INTEGER NOT NULL DEFAULT 0 CHECK (tickets_sold >= 0),
+  activated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  settled_at   TIMESTAMPTZ,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (store_id, game_id, pack_number)
+);
+
+-- --------------------------------------------------------------- ordering
+CREATE TABLE IF NOT EXISTS suppliers (
+  id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name       TEXT NOT NULL,
+  contact    TEXT,
+  phone      TEXT,
+  email      TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS purchase_orders (
+  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  store_id    UUID NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+  supplier_id UUID NOT NULL REFERENCES suppliers(id) ON DELETE CASCADE,
+  status      TEXT NOT NULL DEFAULT 'draft'
+              CHECK (status IN ('draft', 'sent', 'received', 'cancelled')),
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  sent_at     TIMESTAMPTZ,
+  received_at TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS purchase_order_lines (
+  id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  po_id           UUID NOT NULL REFERENCES purchase_orders(id) ON DELETE CASCADE,
+  product_id      UUID NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+  qty             INTEGER NOT NULL CHECK (qty > 0),
+  unit_cost_cents INTEGER NOT NULL CHECK (unit_cost_cents >= 0)
+);
+
+-- ------------------------------------------------------------ daily_closes
+-- The daily book: expected sales come from the day's POS transactions;
+-- the owner counts the cash drawer and enters card + lottery totals.
+-- over_short_cents is derived, never typed in.
+CREATE TABLE IF NOT EXISTS daily_closes (
+  id                   UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  store_id             UUID NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+  close_date           DATE NOT NULL,
+  expected_sales_cents INTEGER NOT NULL CHECK (expected_sales_cents >= 0),
+  counted_cash_cents   INTEGER NOT NULL CHECK (counted_cash_cents >= 0),
+  card_cents           INTEGER NOT NULL DEFAULT 0 CHECK (card_cents >= 0),
+  lottery_cents        INTEGER NOT NULL DEFAULT 0 CHECK (lottery_cents >= 0),
+  over_short_cents     INTEGER GENERATED ALWAYS AS
+                         (counted_cash_cents + card_cents - expected_sales_cents) STORED,
+  notes                TEXT,
+  created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (store_id, close_date)
+);
+
+-- ------------------------------------------------------------- billing
+-- Subscription per store. No payment provider is wired in yet: a
+-- subscription records the agreed plan + price; checkout (Stripe) is
+-- the next step and must never be faked — until it lands, subscribing
+-- records the plan and leaves payment collection to the owner.
+CREATE TABLE IF NOT EXISTS subscriptions (
+  id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  store_id      UUID NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+  plan          TEXT NOT NULL CHECK (plan IN ('core', 'pro')),
+  price_cents   INTEGER NOT NULL CHECK (price_cents > 0),
+  status        TEXT NOT NULL DEFAULT 'active'
+                CHECK (status IN ('active', 'trialing', 'past_due', 'cancelled')),
+  started_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (store_id, plan)
+);
