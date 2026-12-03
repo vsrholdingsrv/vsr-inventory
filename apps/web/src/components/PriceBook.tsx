@@ -3,6 +3,7 @@ import { getProducts, pushPriceBook, type Product } from '../api';
 
 export default function PriceBook() {
   const [products, setProducts] = useState<Product[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [prices, setPrices] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -15,6 +16,8 @@ export default function PriceBook() {
       setPrices(Object.fromEntries(list.map((p) => [p.id, p.price.toFixed(2)])));
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load the price book.');
+    } finally {
+      setLoaded(true);
     }
   }
 
@@ -63,7 +66,9 @@ export default function PriceBook() {
       {message && <p>{message}</p>}
       <div className="card">
         <h2>Shelf prices</h2>
-        {products.length === 0 ? (
+        {!loaded ? (
+          <p className="muted">Loading…</p>
+        ) : products.length === 0 ? (
           <p className="muted">No products stocked yet.</p>
         ) : (
           <table>

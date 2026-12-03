@@ -11,6 +11,7 @@ const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 
 export default function Billing() {
   const [plans, setPlans] = useState<BillingPlan[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [sub, setSub] = useState<Subscription | null>(null);
   const [prices, setPrices] = useState<Record<string, string>>({ core: '59', pro: '119' });
   const [error, setError] = useState<string | null>(null);
@@ -24,6 +25,8 @@ export default function Billing() {
       setSub(s);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load billing.');
+    } finally {
+      setLoaded(true);
     }
   }
 
@@ -68,6 +71,9 @@ export default function Billing() {
           </p>
         </div>
       )}
+      {!loaded && plans.length === 0 ? (
+        <p className="muted">Loading…</p>
+      ) : (
       <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
         {plans.map((plan) => (
           <div className="card" key={plan.plan} style={{ flex: '1 1 280px' }}>
@@ -98,6 +104,7 @@ export default function Billing() {
           </div>
         ))}
       </div>
+      )}
     </div>
   );
 }

@@ -16,6 +16,7 @@ function describe(p: Promotion): string {
 
 export default function Promotions() {
   const [promos, setPromos] = useState<Promotion[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [catalog, setCatalog] = useState<Product[]>([]);
   const [productId, setProductId] = useState('');
   const [name, setName] = useState('');
@@ -36,6 +37,8 @@ export default function Promotions() {
       if (cat.length > 0 && !productId) setProductId(cat[0].id);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load promotions.');
+    } finally {
+      setLoaded(true);
     }
   }
 
@@ -137,7 +140,9 @@ export default function Promotions() {
       </div>
       <div className="card">
         <h2>Deals</h2>
-        {promos.length === 0 ? (
+        {!loaded ? (
+          <p className="muted">Loading…</p>
+        ) : promos.length === 0 ? (
           <p className="muted">No deals yet.</p>
         ) : (
           <table>

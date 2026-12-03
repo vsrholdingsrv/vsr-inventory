@@ -23,6 +23,7 @@ interface DraftLine {
 
 export default function Ordering() {
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [pos, setPos] = useState<PurchaseOrder[]>([]);
   const [catalog, setCatalog] = useState<Product[]>([]);
   const [suggestions, setSuggestions] = useState<
@@ -55,6 +56,8 @@ export default function Ordering() {
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load ordering data.');
+    } finally {
+      setLoaded(true);
     }
   }
 
@@ -267,7 +270,9 @@ export default function Ordering() {
       </div>
       <div className="card">
         <h2>Purchase orders</h2>
-        {pos.length === 0 ? (
+        {!loaded ? (
+          <p className="muted">Loading…</p>
+        ) : pos.length === 0 ? (
           <p className="muted">No purchase orders yet.</p>
         ) : (
           <table>

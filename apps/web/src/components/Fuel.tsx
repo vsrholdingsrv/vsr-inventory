@@ -9,6 +9,7 @@ import {
 
 export default function Fuel() {
   const [tanks, setTanks] = useState<FuelTank[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [grade, setGrade] = useState('Regular');
   const [capacity, setCapacity] = useState('10000');
   const [current, setCurrent] = useState('5000');
@@ -29,6 +30,8 @@ export default function Fuel() {
       if (list.length > 0 && !tankId) setTankId(list[0].id);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load tanks.');
+    } finally {
+      setLoaded(true);
     }
   }
 
@@ -119,7 +122,9 @@ export default function Fuel() {
       {message && <p>{message}</p>}
       <div className="card">
         <h2>Tanks</h2>
-        {tanks.length === 0 ? (
+        {!loaded ? (
+          <p className="muted">Loading…</p>
+        ) : tanks.length === 0 ? (
           <p className="muted">No tanks yet — add one below.</p>
         ) : (
           <table>

@@ -14,6 +14,7 @@ const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 
 export default function Lottery() {
   const [games, setGames] = useState<LotteryGame[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [packs, setPacks] = useState<LotteryPack[]>([]);
   const [gameNumber, setGameNumber] = useState('');
   const [gameName, setGameName] = useState('');
@@ -37,6 +38,8 @@ export default function Lottery() {
       if (active && !sellPackId) setSellPackId(active.id);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load lottery data.');
+    } finally {
+      setLoaded(true);
     }
   }
 
@@ -132,7 +135,9 @@ export default function Lottery() {
       {message && <p>{message}</p>}
       <div className="card">
         <h2>Games</h2>
-        {games.length === 0 ? (
+        {!loaded ? (
+          <p className="muted">Loading…</p>
+        ) : games.length === 0 ? (
           <p className="muted">No games registered yet.</p>
         ) : (
           <table>
@@ -174,7 +179,9 @@ export default function Lottery() {
       </div>
       <div className="card">
         <h2>Packs</h2>
-        {packs.length === 0 ? (
+        {!loaded ? (
+          <p className="muted">Loading…</p>
+        ) : packs.length === 0 ? (
           <p className="muted">No packs activated yet.</p>
         ) : (
           <table>

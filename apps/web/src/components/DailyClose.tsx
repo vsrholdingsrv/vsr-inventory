@@ -6,6 +6,7 @@ const today = () => new Date().toISOString().slice(0, 10);
 
 export default function DailyClose() {
   const [closes, setCloses] = useState<DailyClose[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [closeDate, setCloseDate] = useState(today());
   const [cash, setCash] = useState('');
   const [card, setCard] = useState('');
@@ -20,6 +21,8 @@ export default function DailyClose() {
       setCloses(await getDailyCloses());
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load daily closes.');
+    } finally {
+      setLoaded(true);
     }
   }
 
@@ -92,7 +95,9 @@ export default function DailyClose() {
       </div>
       <div className="card">
         <h2>Past closes</h2>
-        {closes.length === 0 ? (
+        {!loaded ? (
+          <p className="muted">Loading…</p>
+        ) : closes.length === 0 ? (
           <p className="muted">No days closed yet.</p>
         ) : (
           <table>
@@ -108,7 +113,7 @@ export default function DailyClose() {
             <tbody>
               {closes.map((c) => (
                 <tr key={c.id}>
-                  <td>{c.close_date}</td>
+                  <td>{new Date(c.close_date).toLocaleDateString()}</td>
                   <td>{dollars(c.expected_sales_cents)}</td>
                   <td>{dollars(c.counted_cash_cents)}</td>
                   <td>{dollars(c.card_cents)}</td>
