@@ -7,6 +7,14 @@ const today = () => new Date().toISOString().slice(0, 10);
 export default function DailyClose() {
   const [closes, setCloses] = useState<DailyClose[]>([]);
   const [loaded, setLoaded] = useState(false);
+
+  // Close dates are stored as midnight UTC ("2026-11-30T00:00:00.000Z").
+  // Format the date part directly — parsing it as a Date shifts it to the
+  // previous day in US timezones.
+  function formatDate(iso: string) {
+    const [y, m, d] = iso.slice(0, 10).split('-');
+    return `${m}/${d}/${y}`;
+  }
   const [closeDate, setCloseDate] = useState(today());
   const [cash, setCash] = useState('');
   const [card, setCard] = useState('');
@@ -113,7 +121,7 @@ export default function DailyClose() {
             <tbody>
               {closes.map((c) => (
                 <tr key={c.id}>
-                  <td>{new Date(c.close_date).toLocaleDateString()}</td>
+                  <td>{formatDate(c.close_date)}</td>
                   <td>{dollars(c.expected_sales_cents)}</td>
                   <td>{dollars(c.counted_cash_cents)}</td>
                   <td>{dollars(c.card_cents)}</td>
