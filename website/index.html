@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VSR Inventory — Know what’s on your shelves. Live.</title>
+<meta name="description" content="Live inventory for independent convenience stores running Verifone Commander. Item-level sales only, no card data. Pilot store: BNK Oil, Commerce Township, Michigan.">
+<style>
+:root{--ink:#14202b;--mut:#5b6b7a;--line:#e3e8ed;--bg:#f7f9fb;--card:#fff;--teal:#0e7c6b;--teal-d:#0a5f52;--amber:#b7791f;--red:#b3372e;--green:#1e7d32}
+*{box-sizing:border-box}body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:var(--ink);background:var(--bg);line-height:1.55}
+a{color:var(--teal)}header{position:sticky;top:0;background:#fff;border-bottom:1px solid var(--line);z-index:10}
+.nav{max-width:1080px;margin:0 auto;padding:12px 20px;display:flex;gap:18px;align-items:center;flex-wrap:wrap}
+.brand{font-weight:800;letter-spacing:.04em;text-decoration:none;color:var(--ink);font-size:18px}.brand small{display:block;font-size:11px;color:var(--mut);letter-spacing:.12em;font-weight:600}
+.nav a.nl{color:var(--mut);text-decoration:none;font-size:14px}.nav a.nl:hover{color:var(--ink)}
+.nav .cta{margin-left:auto;background:var(--teal);color:#fff;padding:8px 14px;border-radius:8px;text-decoration:none;font-weight:600;font-size:14px}
+.wrap{max-width:1080px;margin:0 auto;padding:0 20px}
+.hero{padding:44px 0 28px}.status{background:#fff7e0;border:1px solid #f0d48a;border-radius:10px;padding:14px 16px;font-size:15px;margin-bottom:22px}
+.status b{color:#7a5b00}
+h1{font-size:42px;line-height:1.1;margin:0 0 12px;letter-spacing:-.01em}
+.lede{font-size:18px;color:#33414e;max-width:760px}
+.badges{display:flex;gap:10px;flex-wrap:wrap;margin:18px 0}.badge{background:#e6f4f0;color:#0a5f52;border-radius:999px;padding:6px 12px;font-size:13px;font-weight:600}
+.btn{display:inline-block;background:var(--teal);color:#fff;padding:11px 18px;border-radius:9px;text-decoration:none;font-weight:700;margin-right:10px}
+.btn.ghost{background:#fff;color:var(--teal);border:1.5px solid var(--teal)}
+section{padding:34px 0}h2{font-size:28px;margin:0 0 6px}h3{font-size:19px;margin:0 0 6px}
+.sub{color:var(--mut);margin:0 0 18px;max-width:760px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
+.kpi{display:flex;gap:16px;flex-wrap:wrap;margin-bottom:14px}.kpi div{background:#f0f4f6;border-radius:10px;padding:10px 14px}.kpi b{font-size:22px;display:block}.kpi span{font-size:12px;color:var(--mut)}
+.tablewrap{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);white-space:nowrap}th{color:var(--mut);font-size:12px;text-transform:uppercase;letter-spacing:.05em}
+.ok{color:var(--green);font-weight:700}.low{color:var(--amber);font-weight:700}
+.rowbtns{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0}button{cursor:pointer;border:1px solid var(--teal);background:#fff;color:var(--teal);border-radius:8px;padding:9px 13px;font-weight:700;font-size:14px}button:hover{background:#e6f4f0}
+.ledger{font-size:14px;list-style:none;margin:10px 0 0;padding:0}.ledger li{padding:7px 0;border-top:1px solid var(--line)}
+.ledger time{color:var(--mut);font-size:12px;margin-right:8px}
+.tag{display:inline-block;font-size:11px;font-weight:800;letter-spacing:.06em;border-radius:5px;padding:2px 7px;margin-right:6px}
+.tag.sale{background:#e6f4f0;color:#0a5f52}.tag.alert{background:#fdecea;color:#b3372e}.tag.in{background:#e8eefc;color:#23408a}.tag.count{background:#fff3e0;color:#8a5a00}
+ol.steps{counter-reset:s;list-style:none;padding:0;display:grid;gap:12px}ol.steps li{counter-increment:s;background:#fff;border:1px solid var(--line);border-radius:12px;padding:16px 16px 16px 56px;position:relative}
+ol.steps li::before{content:counter(s);position:absolute;left:16px;top:14px;width:28px;height:28px;border-radius:50%;background:var(--teal);color:#fff;text-align:center;line-height:28px;font-weight:800;font-size:14px}
+.timeline{list-style:none;padding:0;display:grid;gap:10px}.timeline li{background:#fff;border:1px solid var(--line);border-left:5px solid var(--teal);border-radius:8px;padding:12px 14px}
+.timeline li.next{border-left-color:var(--amber)}.timeline li .st{font-size:11px;font-weight:800;letter-spacing:.08em}
+.price{font-size:34px;font-weight:800}.fine{font-size:13px;color:var(--mut)}
+form label{display:block;font-weight:600;font-size:14px;margin:12px 0 4px}
+form input,form textarea{width:100%;padding:10px;border:1px solid #c8d2da;border-radius:8px;font:inherit}
+footer{border-top:1px solid var(--line);padding:26px 0 40px;color:var(--mut);font-size:13px}
+@media(max-width:560px){h1{font-size:32px}.nav .cta{margin-left:0}}
+</style>
+</head>
+<body>
+<header><div class="nav">
+<a class="brand" href="#">VSR·INVENTORY<small>BY VSR HOLDINGS L.L.C</small></a>
+<a class="nl" href="#demo">Live demo</a><a class="nl" href="#how">How it works</a><a class="nl" href="#launch">Launch steps</a><a class="nl" href="#features">Features</a><a class="nl" href="#commander">Commander status</a><a class="nl" href="#pilot">Pilot store</a><a class="nl" href="#pricing">Pricing</a>
+<a class="cta" href="#contact">Contact us</a>
+</div></header>
+
+<main class="wrap">
+<div class="hero">
+<div class="status"><b>Status, stated plainly:</b> our Verifone Horizon discovery call with Jason Williams is booked for <b>Tuesday, January 5, 2027, 12:00–12:30 PM EST</b>. The live Commander connection is still in progress — the demo below runs on a simulated Commander feed, not a live store connection.</div>
+<h1>Know what’s on your shelves. Live.</h1>
+<p class="lede">VSR Inventory tracks every delivery in, every sale and write-off out, and shows true in-store stock in real time — now with invoice scanning, price book and promotions pushed to the register, fuel, lottery, ordering and daily close. Built for independent convenience stores running Verifone Commander.</p>
+<div class="badges"><span class="badge">In / Out / On hand — one ledger, always current</span><span class="badge">New in Dec 2026 — invoice scan · deals · fuel · lottery</span><span class="badge">Auburn Hills, MI — Michigan company, Michigan pilot</span></div>
+<p><a class="btn" href="#demo">Watch the live demo</a><a class="btn ghost" href="#contact">Ask about the pilot</a></p>
+</div>
+
+<section id="demo">
+<h2>The register sells. The shelf count moves.</h2>
+<p class="sub">A working prototype fed by a simulated Verifone Commander terminal. Demonstration data only — not a real store’s inventory. On-hand is never typed in; it is the sum of the ledger.</p>
+<div class="card">
+<div class="kpi"><div><b id="k-skus">8</b><span>SKUs tracked</span></div><div><b id="k-units">171</b><span>units on hand</span></div><div><b id="k-value">$456.99</b><span>retail value on hand</span></div><div><b id="k-low">2</b><span>items low / out</span></div></div>
+<div class="tablewrap"><table><thead><tr><th>Item</th><th>On hand</th><th>Reorder at</th><th>Status</th></tr></thead><tbody id="stock-body"></tbody></table></div>
+<div class="rowbtns"><button type="button" onclick="ringSale()">Ring a sale</button><button type="button" onclick="receiveDelivery()">Receive delivery</button><button type="button" onclick="logWaste()">Log waste / damage</button><button type="button" id="pauseBtn" onclick="toggleFeed()">Pause auto feed</button></div>
+<ul class="ledger" id="ledger"></ul>
+</div>
+</section>
+
+<section id="how">
+<h2>Three movements. One true number.</h2>
+<p class="sub">On-hand is calculated, never typed.</p>
+<div class="grid">
+<div class="card"><h3>1 · In — Receiving</h3><p>Deliveries checked in, not guessed. Case and unit quantities, shorts and damages flagged, cost captured — with the option to photograph the supplier invoice instead of retyping it.</p></div>
+<div class="card"><h3>2 · Out — Sales &amp; waste</h3><p>Every exit has a reason. Commander sales come in automatically, waste, expiry, damage and breakage are logged by reason code, voids and returns are reconciled, and promotions apply automatically at the till.</p></div>
+<div class="card"><h3>3 · Live — Stock &amp; counts</h3><p>The shelf, as it stands now. Low-stock alerts, blind cycle counts, a reorder list built from actual movement, and a daily close computed from actual transactions.</p></div>
+</div>
+</section>
+
+<section id="launch">
+<h2>How we launch in your store</h2>
+<p class="sub">The full A-to-Z launch once Verifone permissions are granted, using BNK Oil as the example. This is not a claim BNK Oil is live today. Registers keep running — no shutdown.</p>
+<ol class="steps">
+<li><b>Connect to Verifone Commander</b> — with the store’s VASC. Item-level sales only. No card data — ever.</li>
+<li><b>Pull the full product catalog / price book.</b> Preview New, Duplicate and Inactive items first; duplicates are skipped by barcode.</li>
+<li><b>Fill in what Commander does not provide</b> — cost, supplier, reorder point, par, and location (Cooler / Shelf / Counter / Backroom). Anything missing is flagged “Needs setup”.</li>
+<li><b>Opening blind cycle count</b> — the Day 0 baseline for true stock.</li>
+<li><b>Test a live sale at Register 1</b> — plus a void and a return.</li>
+<li><b>Test receiving</b> — and logging waste / damage.</li>
+<li><b>Parallel run for a full day.</b> Commander stays the register of record.</li>
+<li><b>Go-live sign-off</b> — when totals match. Owner + VASC + VSR.</li>
+<li><b>Every day after — live.</b> No CSV uploads, no end-of-day exports.</li>
+</ol>
+</section>
+
+<section id="features">
+<h2>Everything a single store actually needs</h2>
+<p class="sub">Core features, plus everything new in December 2026 (v0.2.0–v0.2.2, live in the app).</p>
+<div class="grid">
+<div class="card"><h3>Incoming deliveries</h3><p>Checked in against the invoice, with cost history kept per item.</p></div>
+<div class="card"><h3>Outgoing, by reason</h3><p>Sales, waste, damage, expiry and breakage — every exit coded.</p></div>
+<div class="card"><h3>Live in-store stock</h3><p>On-hand calculated from the ledger, register by register.</p></div>
+<div class="card"><h3>Low-stock alerts</h3><p>Alerted the moment an item crosses its reorder point.</p></div>
+<div class="card"><h3>Blind cycle counts</h3><p>Count without seeing the expected number; variances reported.</p></div>
+<div class="card"><h3>Day-close confidence</h3><p>Expected sales from the day’s actual transactions — over, short or exact before lock-up.</p></div>
+</div>
+<h3 style="margin-top:26px">New in December 2026</h3>
+<div class="grid">
+<div class="card"><h3>Invoice scan</h3><p>Photo in, exact lines out. Lines post as a draft only until reviewed and confirmed. No retyping, no CSV.</p></div>
+<div class="card"><h3>Price book push to the register</h3><p>Price changes pushed to Commander, with an audit trail.</p></div>
+<div class="card"><h3>Promotions that ring themselves</h3><p>Buy N get M free, multibuy and percent-off — the saving shows on the sale.</p></div>
+<div class="card"><h3>Fuel tanks &amp; deliveries</h3><p>Tanks, deliveries and gauge readings, with expected-vs-actual variance.</p></div>
+<div class="card"><h3>Lottery games &amp; packs</h3><p>Pack by pack — activated, sold, tickets left.</p></div>
+<div class="card"><h3>Ordering — suppliers &amp; purchase orders</h3><p>Raise an order, receive against the invoice, quantities post to on-hand.</p></div>
+<div class="card"><h3>Daily close from actual transactions</h3><p>Over / short / exact known before lock-up.</p></div>
+<div class="card"><h3>Billing, built in</h3><p>Core $49–$79 and Pro $99–$149 per store per month — launch pricing being validated with pilot stores.</p></div>
+</div>
+<p class="fine">The live Commander connection is still in progress; register features are proven on a simulated Commander terminal until certification.</p>
+</section>
+
+<section id="commander">
+<h2>Where the integration honestly stands</h2>
+<p class="sub">Through the Verifone Horizon Partner Program — agreement, API docs, certification, then store-by-store VASC authorization. We will not claim a live connection before it exists.</p>
+<ul class="timeline">
+<li><span class="st">DONE — NOV 22, 2026</span><br><b>Working prototype.</b> Simulated feed: item-level sales, voids and returns. No card data.</li>
+<li><span class="st">DONE — NOV 22, 2026</span><br><b>Horizon Partner Program application submitted.</b> VSR HOLDINGS L.L.C, Technology &amp; Integrations partner, semi-integration.</li>
+<li class="next"><span class="st">IN PROGRESS</span><br><b>Partner review, NDA and API access.</b> Discovery call with Jason Williams, Tue Jan 5, 2027, 12:00–12:30 PM EST — then Commander interface docs and credentials. No live connection until certification.</li>
+<li><span class="st">NEXT</span><br><b>Production connector and certification.</b></li>
+<li><span class="st">PILOT</span><br><b>Pilot launch at BNK Oil, then open enrollment.</b></li>
+</ul>
+</section>
+
+<section id="pilot">
+<h2>First pilot store: BNK Oil</h2>
+<p class="sub">A working convenience store running Verifone Commander, lined up as our pilot partner. It has agreed to make its POS available for testing once the certified connection is in place — proven against real deliveries, register traffic and shrink, not lab data.</p>
+<div class="card">
+<p><b>Store:</b> BNK Oil &nbsp;·&nbsp; <b>Location:</b> Commerce Township, Michigan &nbsp;·&nbsp; <b>POS:</b> Verifone Commander &nbsp;·&nbsp; <b>Role:</b> Pilot &amp; certification test store</p>
+<p><b>Data used:</b> item-level sales only — barcode, quantity, price, register, time. No card data.</p>
+<p><b>Go-live rule:</b> parallel run first — live only after sales match the register for 7+ straight days with no missing or duplicate transactions.</p>
+</div>
+</section>
+
+<section id="pricing">
+<h2>Per store. Per month. That’s it.</h2>
+<p class="sub">Priced for independent stores, not chains. No per-register fees, no percentage of sales.</p>
+<div class="grid">
+<div class="card"><h3>Core</h3><p class="price">$49–$79 <span style="font-size:15px;font-weight:400">/ store / month</span></p><p>For a single store getting its stock under control.</p><ul><li>Live stock from Commander sales</li><li>Delivery receiving &amp; cost history</li><li>Waste / damage logging by reason</li><li>Low-stock alerts &amp; reorder list</li><li>1 store, all registers included</li></ul><p><a href="#contact">Ask about Core →</a></p></div>
+<div class="card"><h3>Pro</h3><p class="price">$99–$149 <span style="font-size:15px;font-weight:400">/ store / month</span></p><p>For stores that count often and watch margin closely.</p><ul><li>Everything in Core</li><li>Blind cycle counts with variance reports</li><li>Shrink and waste analytics by category</li><li>Day-close reconciliation view</li><li>Priority support from the founder</li></ul><p><a href="#contact">Ask about Pro →</a></p></div>
+</div>
+<p class="fine">These ranges are our launch pricing hypothesis, currently being validated with pilot stores. Final pricing for your store is confirmed in writing before anything is switched on — no surprises after the fact.</p>
+</section>
+
+<section id="contact">
+<h2>Run a Commander store? Talk to us.</h2>
+<p class="sub">We are enrolling a small number of Michigan stores after the BNK Oil pilot. If shrink, dead stock or mystery counts sound familiar, we should talk.</p>
+<div class="card">
+<p><b>Email:</b> <a href="mailto:vsrholdingsrv@gmail.com">vsrholdingsrv@gmail.com</a><br><b>Phone:</b> <a href="tel:+19894442088">(989) 444-2088</a><br><b>Company:</b> VSR HOLDINGS L.L.C, Auburn Hills, Michigan<br><b>Founder:</b> Rudrasaiprasad Manigandla</p>
+<form id="enquiry" onsubmit="return sendEnquiry(event)">
+<label for="f-name">Your name</label><input id="f-name" required>
+<label for="f-store">Store name &amp; city</label><input id="f-store" required>
+<label for="f-msg">What would you like to know?</label><textarea id="f-msg" rows="4" required></textarea>
+<p style="margin-top:14px"><button type="submit">Send by email</button></p>
+<p class="fine">This opens your email app addressed to vsrholdingsrv@gmail.com — nothing is sent from this page itself.</p>
+</form>
+</div>
+</section>
+</main>
+
+<footer><div class="wrap">
+<p>© 2026 VSR HOLDINGS L.L.C · Auburn Hills, Michigan · <a href="mailto:vsrholdingsrv@gmail.com">vsrholdingsrv@gmail.com</a> · <a href="tel:+19894442088">(989) 444-2088</a></p>
+<p>Verifone and Commander are trademarks of Verifone, Inc. VSR Inventory is not affiliated with or endorsed by Verifone; integration is in progress through the Horizon Partner Program.</p>
+</div></footer>
+
+<script>
+var items=[
+{name:"Coca-Cola 20 oz",onhand:34,par:12,price:2.19},
+{name:"Pepsi 20 oz",onhand:27,par:12,price:2.19},
+{name:"Whole Milk, 1 gallon",onhand:8,par:8,price:4.29},
+{name:"Reese's Peanut Butter Cups",onhand:6,par:10,price:1.89},
+{name:"Doritos Nacho Cheese 9.25 oz",onhand:18,par:8,price:4.49},
+{name:"Lay's Classic 7.75 oz",onhand:22,par:8,price:4.29},
+{name:"Red Bull 8.4 oz",onhand:15,par:10,price:3.29},
+{name:"Bottled Water 16.9 oz",onhand:41,par:16,price:1.29}];
+var paused=false, feedTimer=null;
+function money(c){return "$"+c.toFixed(2)}
+function nowTime(){var d=new Date();return d.toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}
+function render(){
+var body=document.getElementById("stock-body");body.innerHTML="";
+var units=0,value=0,low=0;
+items.forEach(function(it){units+=it.onhand;value+=it.onhand*it.price;var st=it.onhand<=it.par?"LOW":"OK";if(st==="LOW")low++;
+var tr=document.createElement("tr");
+tr.innerHTML="<td>"+it.name+"</td><td>"+it.onhand+"</td><td>"+it.par+"</td><td class='"+(st==="LOW"?"low":"ok")+"'>"+st+"</td>";
+body.appendChild(tr);});
+document.getElementById("k-units").textContent=units;
+document.getElementById("k-value").textContent=money(value);
+document.getElementById("k-low").textContent=low;
+}
+function log(tag,cls,text){var ul=document.getElementById("ledger");var li=document.createElement("li");li.innerHTML="<time>"+nowTime()+"</time><span class='tag "+cls+"'>"+tag+"</span>"+text;ul.prepend(li);while(ul.children.length>6)ul.removeChild(ul.lastChild);}
+function ringSale(){var it=items[Math.floor(Math.random()*items.length)];if(it.onhand<=0){log("ALERT","alert",it.name+" is out of stock.");return}var q=it.name.indexOf("Coca-Cola")===0?2:1;it.onhand=Math.max(0,it.onhand-q);render();log("SALE","sale",it.name+" ×"+q+" ("+money(it.price*q)+") · Commander Reg 1");if(it.onhand<=it.par)log("ALERT","alert",it.name+" crossed reorder point ("+it.onhand+").");}
+function receiveDelivery(){var it=items[Math.floor(Math.random()*items.length)];it.onhand+=12;render();log("IN","in","Morning delivery — "+it.name+" +12 against invoice #4471.");}
+function logWaste(){var it=items[Math.floor(Math.random()*items.length)];if(it.onhand<=0)return;it.onhand-=1;render();log("COUNT","count","Waste / damage logged — "+it.name+" ×1 (reason: damage).");}
+function toggleFeed(){paused=!paused;document.getElementById("pauseBtn").textContent=paused?"Resume auto feed":"Pause auto feed";if(paused){clearInterval(feedTimer)}else{feedTimer=setInterval(ringSale,9000)}}
+function sendEnquiry(e){e.preventDefault();var n=document.getElementById("f-name").value,s=document.getElementById("f-store").value,m=document.getElementById("f-msg").value;
+window.location.href="mailto:vsrholdingsrv@gmail.com?subject="+encodeURIComponent("VSR Inventory — enquiry from "+n+" ("+s+")")+"&body="+encodeURIComponent(m+"\n\n— "+n+", "+s);return false;}
+render();
+log("ALERT","alert","Whole Milk crossed reorder point (8).");
+log("SALE","sale","Whole Milk ×1 ($4.29) · Commander Reg 1");
+log("SALE","sale","Coca-Cola ×2 ($4.38) · Commander Reg 1");
+log("COUNT","count","Cycle count, cooler drinks — 1 variance adjusted.");
+log("IN","in","Morning delivery, 6 SKUs against invoice #4471.");
+feedTimer=setInterval(ringSale,9000);
+</script>
+</body>
+</html>
