@@ -3,6 +3,7 @@ import { Pool } from 'pg';
 import { z } from 'zod';
 import { applyPromotions, type Promotion } from '../promotions';
 import { isPgForeignKeyViolation } from '../db';
+import { requireRowStore } from '../auth';
 
 const createSchema = z.object({
   storeId: z.string().uuid(),
@@ -117,7 +118,7 @@ export function promotionsRouter(pool: Pool): Router {
   });
 
   // PATCH /api/promotions/:id — turn a deal on or off (or change its dates).
-  router.patch('/:id', async (req: Request, res: Response, next: NextFunction) => {
+  router.patch('/:id', requireRowStore(pool, 'promotions', { param: 'id' }), async (req: Request, res: Response, next: NextFunction) => {
     try {
       const patch = z
         .object({

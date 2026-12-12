@@ -26,6 +26,8 @@ export default function Users() {
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<Role>('employee');
   const [storeId, setStoreId] = useState('');
+  const [resetting, setResetting] = useState<ManagedUser | null>(null);
+  const [resetPassword, setResetPassword] = useState('');
 
   async function refresh() {
     const [u, s] = await Promise.all([listUsers(), getStores()]);
@@ -52,10 +54,10 @@ export default function Users() {
         email,
         password,
         role,
-        storeId: role === 'employee' ? storeId : undefined,
+        storeId: role === 'owner' ? undefined : storeId,
       });
       setNotice(
-        `${name} can now sign in as ${role === 'owner' ? 'an owner' : 'an employee'}. Share the password with them directly.`,
+        `${name} can now sign in as ${role === 'owner' ? 'an owner' : role === 'manager' ? 'a manager' : 'an employee'}. Share the password with them directly.`,
       );
       setName('');
       setEmail('');
@@ -63,6 +65,27 @@ export default function Users() {
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not add user');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitReset(e: React.FormEvent) {
+    e.preventDefault();
+    if (!resetting) return;
+    setError('');
+    setNotice('');
+    setBusy(true);
+    try {
+      await updateUser(resetting.id, { password: resetPassword });
+      setNotice(
+        `Password reset for ${resetting.name}. They are signed out everywhere — share the new password with them directly.`,
+      );
+      setResetting(null);
+      setResetPassword('');
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not reset password');
     } finally {
       setBusy(false);
     }
@@ -90,7 +113,8 @@ export default function Users() {
         <h2 style={{ marginTop: 0 }}>People who can sign in</h2>
         <p className="muted">
           Owners see every store and manage users, billing and prices.
-          Employees work in one store only.
+          Managers run one store, including its prices. Employees work
+          day-to-day in one store only.
         </p>
         {error && <p className="error">{error}</p>}
         {notice && <p className="notice">{notice}</p>}
@@ -121,7 +145,16 @@ export default function Users() {
                     ? new Date(u.lastLoginAt).toLocaleString()
                     : 'Never'}
                 </td>
-                <td>
+                <td style={{ whiteSpace: 'nowrap' }}>
+                  <button
+                    className="secondary"
+                    onClick={() => {
+                      setResetting(u);
+                      setResetPassword('');
+                    }}
+                  >
+                    Reset password
+                  </button>{' '}
                   <button className="secondary" onClick={() => toggleActive(u)}>
                     {u.active ? 'Turn off' : 'Turn on'}
                   </button>
@@ -131,6 +164,39 @@ export default function Users() {
           </tbody>
         </table>
       </div>
+
+      {resetting && (
+        <div className="card">
+          <h2 style={{ marginTop: 0 }}>Reset password for {resetting.name}</h2>
+          <p className="muted">
+            Sets a new password and signs them out everywhere. Share it
+            with them directly — there is no email reset yet.
+          </p>
+          <form onSubmit={submitReset}>
+            <div className="field">
+              <label htmlFor="reset-password">New password (at least 8 characters)</label>
+              <input
+                id="reset-password"
+                type="password"
+                value={resetPassword}
+                onChange={(e) => setResetPassword(e.target.value)}
+                minLength={8}
+                required
+              />
+            </div>
+            <button className="primary" type="submit" disabled={busy}>
+              {busy ? 'Resetting…' : 'Set new password'}
+            </button>{' '}
+            <button
+              className="secondary"
+              type="button"
+              onClick={() => setResetting(null)}
+            >
+              Cancel
+            </button>
+          </form>
+        </div>
+      )}
 
       <div className="card">
         <h2 style={{ marginTop: 0 }}>Add a person</h2>
@@ -173,11 +239,12 @@ export default function Users() {
                 value={role}
                 onChange={(e) => setRole(e.target.value as Role)}
               >
-                <option value="employee">Employee — one store</option>
+                <option value="employee">Employee — one store, day-to-day</option>
+                <option value="manager">Manager — one store, incl. prices</option>
                 <option value="owner">Owner — every store</option>
               </select>
             </div>
-            {role === 'employee' && (
+            {role !== 'owner' && (
               <div className="field">
                 <label htmlFor="user-store">Store</label>
                 <select

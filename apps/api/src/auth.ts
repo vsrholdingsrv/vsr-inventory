@@ -15,7 +15,7 @@ import { resolveStoreId } from './db';
  * and 'employee' (tied to one store, day-to-day operations there).
  */
 
-export type Role = 'owner' | 'employee';
+export type Role = 'owner' | 'manager' | 'employee';
 
 export interface AuthUser {
   id: string;
@@ -210,4 +210,114 @@ export function scopeEmployeeToStore(pool: Pool): RequestHandler {
       next(err);
     }
   };
+}
+
+/* ------------------------------------------- manager role + isolation */
+
+/** Manager-or-owner gate (price book, promotions admin). After requireAuth. */
+export function requireManagerOrOwner(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) {
+  if (req.user?.role !== 'owner' && req.user?.role !== 'manager') {
+    res.status(403).json({ error: 'Manager or owner access only' });
+    return;
+  }
+  next();
+}
+
+/** Owners reach every store; managers/employees only their own. */
+export function canAccessStore(req: Request, storeId: string | null): boolean {
+  const user = req.user;
+  if (!user) return false;
+  if (user.role === 'owner') return true;
+  return storeId !== null && user.storeId === storeId;
+}
+
+export type StoreOwnedTable =
+  | 'promotions'
+  | 'purchase_orders'
+  | 'invoice_scans'
+  | 'fuel_tanks'
+  | 'lottery_packs';
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * By-id store isolation (v0.3.1): for routes that act on one row
+ * (/promotions/:id, /purchase-orders/:id/receive, ...), load the
+ * row's store and reject managers/employees from another store.
+ * A missing row passes through so the handler returns its own 404.
+ * `source` says where the row id lives: a URL param or a body field.
+ */
+export function requireRowStore(
+  pool: Pool,
+  table: StoreOwnedTable,
+  source: { param: string } | { bodyField: string },
+): RequestHandler {
+  return async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      if (!req.user || req.user.role === 'owner') {
+        next();
+        return;
+      }
+      const id =
+        'param' in source
+          ? req.params[source.param]
+          : (req.body?.[source.bodyField] as string | undefined);
+      if (!id || !UUID_RE.test(id)) {
+        next();
+        return;
+      }
+      const { rows } = await pool.query<{ store_id: string }>(
+        `SELECT store_id FROM ${table} WHERE id = $1::uuid`,
+        [id],
+      );
+      if (rows.length > 0 && !canAccessStore(req, rows[0].store_id)) {
+        res
+          .status(403)
+          .json({ error: 'You can only work in your own store' });
+        return;
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
+  };
+}
+
+/* ------------------------------------------------------------ audit log */
+
+/**
+ * Record a security/money-relevant action. Never throws into the
+ * request path — an audit failure must not break sign-in or sales.
+ */
+export async function logAudit(
+  pool: Pool,
+  entry: {
+    user?: AuthUser | null;
+    email?: string | null;
+    action: string;
+    detail?: string | null;
+    storeId?: string | null;
+  },
+): Promise<void> {
+  try {
+    await pool.query(
+      `INSERT INTO audit_log (user_id, user_email, action, detail, store_id)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [
+        entry.user?.id ?? null,
+        entry.email ?? entry.user?.email ?? null,
+        entry.action,
+        entry.detail ?? null,
+        entry.storeId ?? entry.user?.storeId ?? null,
+      ],
+    );
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.error('[audit] failed to record', entry.action, err);
+  }
 }

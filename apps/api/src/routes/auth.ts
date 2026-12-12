@@ -5,6 +5,7 @@ import {
   createSession,
   hashPassword,
   hashToken,
+  logAudit,
   requireAuth,
   requireOwner,
   verifyPassword,
@@ -32,15 +33,18 @@ const setupSchema = credentialsSchema.extend({
 });
 
 const createUserSchema = setupSchema.extend({
-  role: z.enum(['owner', 'employee']),
+  role: z.enum(['owner', 'manager', 'employee']),
   storeId: z.string().uuid().optional(),
 });
 
 const patchUserSchema = z.object({
   name: z.string().trim().min(1).optional(),
-  role: z.enum(['owner', 'employee']).optional(),
+  role: z.enum(['owner', 'manager', 'employee']).optional(),
   storeId: z.string().uuid().nullable().optional(),
   active: z.boolean().optional(),
+  // Owner-set password reset (no email recovery yet): sets a new
+  // password and signs that person out everywhere.
+  password: z.string().min(8).optional(),
 });
 
 interface UserRow {
@@ -133,6 +137,11 @@ export function authRouter(pool: Pool): Router {
       );
       const user = rows[0];
       const token = await createSession(pool, user.id);
+      await logAudit(pool, {
+        user: publicUser(user),
+        action: 'auth.setup',
+        detail: 'Owner account created (first run)',
+      });
       res.status(201).json({ token, user: publicUser(user) });
     } catch (err) {
       next(err);
@@ -162,6 +171,11 @@ export function authRouter(pool: Pool): Router {
       // Same answer for unknown email and wrong password.
       if (!row || !(await verifyPassword(password, row.password_hash))) {
         recordLoginFailure(email);
+        await logAudit(pool, {
+          email,
+          action: 'auth.login_failed',
+          detail: 'Wrong email or password',
+        });
         res.status(401).json({ error: 'Wrong email or password' });
         return;
       }
@@ -174,6 +188,7 @@ export function authRouter(pool: Pool): Router {
       loginFailures.delete(email);
       await pool.query(`UPDATE users SET last_login_at = now() WHERE id = $1`, [row.id]);
       const token = await createSession(pool, row.id);
+      await logAudit(pool, { user: publicUser(row), action: 'auth.login' });
       res.json({ token, user: publicUser(row) });
     } catch (err) {
       next(err);
@@ -229,8 +244,10 @@ export function authRouter(pool: Pool): Router {
         return;
       }
       const { name, email, password, role, storeId } = parsed.data;
-      if (role === 'employee' && !storeId) {
-        res.status(400).json({ error: 'An employee must be assigned to a store' });
+      if (role !== 'owner' && !storeId) {
+        res
+          .status(400)
+          .json({ error: `A ${role} must be assigned to a store` });
         return;
       }
       const passwordHash = await hashPassword(password);
@@ -240,6 +257,12 @@ export function authRouter(pool: Pool): Router {
          RETURNING id, email, name, role, store_id, active, created_at, last_login_at`,
         [email, name, passwordHash, role, role === 'owner' ? null : storeId],
       );
+      await logAudit(pool, {
+        user: req.user,
+        action: 'user.created',
+        detail: `Created ${role} account for ${email}`,
+        storeId: role === 'owner' ? null : storeId,
+      });
       res.status(201).json(publicUser(rows[0]));
     } catch (err) {
       if (isPgUniqueViolation(err)) {
@@ -279,8 +302,10 @@ export function authRouter(pool: Pool): Router {
           : parsed.data.storeId !== undefined
             ? parsed.data.storeId
             : current.store_id;
-      if (nextRole === 'employee' && !nextStoreId) {
-        res.status(400).json({ error: 'An employee must be assigned to a store' });
+      if (nextRole !== 'owner' && !nextStoreId) {
+        res
+          .status(400)
+          .json({ error: `A ${nextRole} must be assigned to a store` });
         return;
       }
       if (current.id === req.user?.id && (!nextActive || nextRole !== 'owner')) {
@@ -311,7 +336,54 @@ export function authRouter(pool: Pool): Router {
       if (!nextActive) {
         await pool.query(`DELETE FROM sessions WHERE user_id = $1`, [current.id]);
       }
+      // Owner password reset: new password + sign out everywhere.
+      if (parsed.data.password) {
+        const passwordHash = await hashPassword(parsed.data.password);
+        await pool.query(`UPDATE users SET password_hash = $2 WHERE id = $1`, [
+          current.id,
+          passwordHash,
+        ]);
+        await pool.query(`DELETE FROM sessions WHERE user_id = $1`, [current.id]);
+        await logAudit(pool, {
+          user: req.user,
+          action: 'user.password_reset',
+          detail: `Reset password for ${current.email}`,
+          storeId: nextStoreId,
+        });
+      }
+      await logAudit(pool, {
+        user: req.user,
+        action: 'user.updated',
+        detail: `Updated ${current.email}: role ${nextRole}, active ${nextActive}`,
+        storeId: nextStoreId,
+      });
       res.json(publicUser(rows[0]));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  /** Recent activity + security events (owner only). */
+  router.get('/audit', auth, requireOwner, async (_req, res, next) => {
+    try {
+      const { rows } = await pool.query(
+        `SELECT a.id, a.user_email, a.action, a.detail, a.created_at,
+                s.name AS store_name
+           FROM audit_log a
+           LEFT JOIN stores s ON s.id = a.store_id
+          ORDER BY a.created_at DESC
+          LIMIT 200`,
+      );
+      res.json(
+        rows.map((r) => ({
+          id: r.id,
+          email: r.user_email,
+          action: r.action,
+          detail: r.detail,
+          storeName: r.store_name ?? null,
+          createdAt: r.created_at,
+        })),
+      );
     } catch (err) {
       next(err);
     }

@@ -10,6 +10,7 @@ import {
 import { applyPromotions, totalDiscount } from '../promotions';
 import { rowToPromotion } from './promotions';
 import { isPgForeignKeyViolation, withTransaction } from '../db';
+import { logAudit } from '../auth';
 
 const transactionSchema = z.object({
   transactionId: z.string().min(1),
@@ -214,6 +215,12 @@ export function commanderRouter(pool: Pool): Router {
             }),
           ],
         );
+      });
+      await logAudit(pool, {
+        user: req.user,
+        action: 'price_book.push',
+        detail: `Pushed ${acks.length} price(s) to the register (simulated)`,
+        storeId: body.storeId,
       });
       res.json({
         pushed: acks,

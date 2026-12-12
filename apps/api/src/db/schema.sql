@@ -423,3 +423,42 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions (user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions (expires_at);
+
+-- ------------------------------------------- manager role + audit (v0.3.1)
+-- Roles become owner / manager / employee. Managers and employees are
+-- tied to one store; owners cover every store. The v0.3.0 CHECK
+-- constraints are replaced by named ones. This block is idempotent:
+-- it drops any role-related CHECK on users and re-adds the current
+-- definitions, so it is safe on every boot, fresh or migrated.
+DO $$
+DECLARE
+  c RECORD;
+BEGIN
+  FOR c IN
+    SELECT conname FROM pg_constraint
+     WHERE conrelid = 'users'::regclass
+       AND contype = 'c'
+       AND pg_get_constraintdef(oid) LIKE '%role%'
+  LOOP
+    EXECUTE format('ALTER TABLE users DROP CONSTRAINT %I', c.conname);
+  END LOOP;
+  ALTER TABLE users ADD CONSTRAINT users_role_check
+    CHECK (role IN ('owner', 'manager', 'employee'));
+  ALTER TABLE users ADD CONSTRAINT users_store_check
+    CHECK (role = 'owner' OR store_id IS NOT NULL);
+END $$;
+
+-- Activity + security audit log: who signed in, who changed users,
+-- who reset a password, who pushed prices. Append-only by convention;
+-- user_email is copied so the trail survives account changes.
+CREATE TABLE IF NOT EXISTS audit_log (
+  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id     UUID REFERENCES users(id) ON DELETE SET NULL,
+  user_email  TEXT,
+  action      TEXT NOT NULL,
+  detail      TEXT,
+  store_id    UUID REFERENCES stores(id) ON DELETE SET NULL,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_audit_log_created_at
+  ON audit_log (created_at DESC);

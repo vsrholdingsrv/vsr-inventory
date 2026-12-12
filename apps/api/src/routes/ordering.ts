@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { Pool } from 'pg';
 import { z } from 'zod';
 import { isPgForeignKeyViolation, withTransaction } from '../db';
+import { requireRowStore } from '../auth';
 
 const supplierSchema = z.object({
   name: z.string().min(1).max(120),
@@ -83,7 +84,7 @@ export function orderingRouter(pool: Pool): Router {
   });
 
   // GET /api/ordering/purchase-orders/:id — one PO with its lines.
-  router.get('/purchase-orders/:id', async (req: Request, res: Response, next: NextFunction) => {
+  router.get('/purchase-orders/:id', requireRowStore(pool, 'purchase_orders', { param: 'id' }), async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { rows: pos } = await pool.query(
         `SELECT po.*, s.name AS supplier_name FROM purchase_orders po
@@ -141,7 +142,7 @@ export function orderingRouter(pool: Pool): Router {
   });
 
   // POST /api/ordering/purchase-orders/:id/send — draft -> sent.
-  router.post('/purchase-orders/:id/send', async (req: Request, res: Response, next: NextFunction) => {
+  router.post('/purchase-orders/:id/send', requireRowStore(pool, 'purchase_orders', { param: 'id' }), async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { rows } = await pool.query(
         `UPDATE purchase_orders SET status = 'sent', sent_at = now()
@@ -161,7 +162,7 @@ export function orderingRouter(pool: Pool): Router {
   // POST /api/ordering/purchase-orders/:id/receive — sent -> received.
   // Every line posts a 'receive' movement to the ledger at the PO's unit
   // cost, so stock and cost land together. A PO can only be received once.
-  router.post('/purchase-orders/:id/receive', async (req: Request, res: Response, next: NextFunction) => {
+  router.post('/purchase-orders/:id/receive', requireRowStore(pool, 'purchase_orders', { param: 'id' }), async (req: Request, res: Response, next: NextFunction) => {
     try {
       const result = await withTransaction(async (client) => {
         const { rows: pos } = await client.query(

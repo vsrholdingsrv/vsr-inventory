@@ -1177,7 +1177,7 @@ export async function subscribe(input: {
 
 /* ------------------------------------------------- login + roles (v0.3.0) */
 
-export type Role = 'owner' | 'employee';
+export type Role = 'owner' | 'manager' | 'employee';
 
 export interface AuthUser {
   id: string;
@@ -1263,10 +1263,32 @@ export async function createUser(input: {
 
 export async function updateUser(
   id: string,
-  patch: { name?: string; role?: Role; storeId?: string | null; active?: boolean },
+  patch: {
+    name?: string;
+    role?: Role;
+    storeId?: string | null;
+    active?: boolean;
+    /** Owner password reset: new password, signs the person out. */
+    password?: string;
+  },
 ): Promise<AuthUser> {
   return request<AuthUser>(`/api/auth/users/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     body: JSON.stringify(patch),
   });
+}
+
+
+export interface AuditEntry {
+  id: string;
+  email: string | null;
+  action: string;
+  detail: string | null;
+  storeName: string | null;
+  createdAt: string;
+}
+
+/** Recent activity + security events (owner only). */
+export async function getAudit(): Promise<AuditEntry[]> {
+  return request<AuditEntry[]>('/api/auth/audit');
 }

@@ -17,6 +17,7 @@ import DailyClose from './components/DailyClose';
 import Billing from './components/Billing';
 import Login from './components/Login';
 import Users from './components/Users';
+import Audit from './components/Audit';
 import {
   getMe,
   logout,
@@ -42,18 +43,21 @@ const TABS = [
   'Daily Close',
   'Billing',
   'Users',
+  'Audit',
 ] as const;
 
 type Tab = (typeof TABS)[number];
 
-/** Tabs an employee never sees: store admin, price management, billing, users. */
+/** Owner-only tabs: store admin, billing, users, activity log. */
 const OWNER_ONLY_TABS: ReadonlySet<Tab> = new Set([
-  'Commander Pull',
   'Stores',
-  'Price Book',
   'Billing',
   'Users',
+  'Audit',
 ]);
+
+/** Manager-or-owner tabs: price-book pull/push. Employees never see them. */
+const MANAGER_TABS: ReadonlySet<Tab> = new Set(['Commander Pull', 'Price Book']);
 
 export default function App() {
   const [tab, setTab] = useState<Tab>('Overview');
@@ -79,9 +83,12 @@ export default function App() {
     return <Login onSignedIn={setUser} />;
   }
 
-  const visibleTabs = TABS.filter(
-    (t) => user.role === 'owner' || !OWNER_ONLY_TABS.has(t),
-  );
+  const visibleTabs = TABS.filter((t) => {
+    if (user.role === 'owner') return true;
+    if (OWNER_ONLY_TABS.has(t)) return false;
+    if (MANAGER_TABS.has(t)) return user.role === 'manager';
+    return true;
+  });
   const activeTab = visibleTabs.includes(tab) ? tab : 'Overview';
 
   async function signOut() {
@@ -138,6 +145,7 @@ export default function App() {
         {activeTab === 'Daily Close' && <DailyClose />}
         {activeTab === 'Billing' && <Billing />}
         {activeTab === 'Users' && <Users />}
+        {activeTab === 'Audit' && <Audit />}
       </main>
     </div>
   );

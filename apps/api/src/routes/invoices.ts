@@ -15,6 +15,7 @@ import {
   TextOcrProvider,
 } from '../invoice';
 import { isUuid, resolveStoreId, withTransaction } from '../db';
+import { requireRowStore } from '../auth';
 
 const scanSchema = z.object({
   storeId: z.string().uuid(),
@@ -198,7 +199,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
 });
 
   // GET /api/invoices/:id — draft with its lines.
-  router.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
+  router.get('/:id', requireRowStore(pool, 'invoice_scans', { param: 'id' }), async (req: Request, res: Response, next: NextFunction) => {
     try {
       if (!isUuid(req.params.id)) {
         res.status(404).json({ error: 'Invoice not found' });
@@ -518,7 +519,7 @@ const updateLineSchema = z.object({
  * original OCR values were posted. Only unconfirmed lines of a draft can
  * be edited.
  */
-router.patch('/:id/lines/:lineId', async (req: Request, res: Response, next: NextFunction) => {
+router.patch('/:id/lines/:lineId', requireRowStore(pool, 'invoice_scans', { param: 'id' }), async (req: Request, res: Response, next: NextFunction) => {
   try {
     if (!isUuid(req.params.id) || !isUuid(req.params.lineId)) {
       res.status(404).json({ error: 'Invoice line not found' });
@@ -577,7 +578,7 @@ router.patch('/:id/lines/:lineId', async (req: Request, res: Response, next: Nex
    * lines post 'receive' movements. Unmatched lines cannot be confirmed;
    * confirming zero lines is rejected (400).
    */
-  router.post('/:id/confirm', async (req: Request, res: Response, next: NextFunction) => {
+  router.post('/:id/confirm', requireRowStore(pool, 'invoice_scans', { param: 'id' }), async (req: Request, res: Response, next: NextFunction) => {
     try {
       if (!isUuid(req.params.id)) {
         res.status(404).json({ error: 'Invoice not found' });

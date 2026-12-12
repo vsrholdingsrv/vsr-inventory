@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { Pool } from 'pg';
 import { z } from 'zod';
 import { isPgForeignKeyViolation, withTransaction } from '../db';
+import { requireRowStore } from '../auth';
 
 const tankSchema = z.object({
   storeId: z.string().uuid(),
@@ -83,7 +84,7 @@ export function fuelRouter(pool: Pool): Router {
   // POST /api/fuel/deliveries — record a fuel delivery (BOL) and add the
   // gallons to the tank. The delivery is the audit trail; the tank level
   // is derived from deliveries + readings, not typed in twice.
-  router.post('/deliveries', async (req: Request, res: Response, next: NextFunction) => {
+  router.post('/deliveries', requireRowStore(pool, 'fuel_tanks', { bodyField: 'tankId' }), async (req: Request, res: Response, next: NextFunction) => {
     try {
       const body = deliverySchema.parse(req.body);
       const result = await withTransaction(async (client) => {
@@ -142,7 +143,7 @@ export function fuelRouter(pool: Pool): Router {
 
   // POST /api/fuel/readings — record a gauge reading. Returns the
   // variance against the book level (negative = shrinkage / loss).
-  router.post('/readings', async (req: Request, res: Response, next: NextFunction) => {
+  router.post('/readings', requireRowStore(pool, 'fuel_tanks', { bodyField: 'tankId' }), async (req: Request, res: Response, next: NextFunction) => {
     try {
       const body = readingSchema.parse(req.body);
       const result = await withTransaction(async (client) => {
@@ -181,7 +182,7 @@ export function fuelRouter(pool: Pool): Router {
   });
 
   // GET /api/fuel/tanks/:id/history — deliveries + readings for one tank.
-  router.get('/tanks/:id/history', async (req: Request, res: Response, next: NextFunction) => {
+  router.get('/tanks/:id/history', requireRowStore(pool, 'fuel_tanks', { param: 'id' }), async (req: Request, res: Response, next: NextFunction) => {
     try {
       const [deliveries, readings] = await Promise.all([
         pool.query(

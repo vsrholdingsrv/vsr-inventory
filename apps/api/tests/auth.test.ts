@@ -8,11 +8,14 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import express, { type Express } from 'express';
 import type { Pool } from 'pg';
 import {
+  canAccessStore,
   hashPassword,
   hashToken,
   newSessionToken,
   requireAuth,
+  requireManagerOrOwner,
   requireOwner,
+  requireRowStore,
   scopeEmployeeToStore,
   verifyPassword,
 } from '../src/auth';
@@ -61,7 +64,7 @@ interface FakeUser {
   email: string;
   name: string;
   password_hash: string;
-  role: 'owner' | 'employee';
+  role: 'owner' | 'manager' | 'employee';
   store_id: string | null;
   active: boolean;
   created_at: string;
@@ -73,10 +76,14 @@ interface FakeSession {
   expires_at: Date;
 }
 
+const PROMO_OWN = '11111111-1111-4111-8111-111111111111';
+const PROMO_OTHER = '22222222-2222-4222-8222-222222222222';
+
 let userSeq = 0;
 function fakeDb() {
   const users: FakeUser[] = [];
   const sessions: FakeSession[] = [];
+  const audit: Record<string, unknown>[] = [];
   const query = async (sql: string, params: unknown[] = []) => {
     const s = sql.replace(/\s+/g, ' ');
     if (s.includes('COUNT(*)') && s.includes("role = 'owner'")) {
@@ -95,7 +102,7 @@ function fakeDb() {
         email: params[0] as string,
         name: params[1] as string,
         password_hash: params[2] as string,
-        role: isSetup ? 'owner' : (params[3] as 'owner' | 'employee'),
+        role: isSetup ? 'owner' : (params[3] as FakeUser['role']),
         store_id: isSetup ? null : ((params[4] as string | null) ?? null),
         active: true,
         created_at: new Date().toISOString(),
@@ -154,7 +161,7 @@ function fakeDb() {
       }
       return { rows: [] };
     }
-    if (s.includes('LEFT JOIN stores')) {
+    if (s.includes('FROM users u')) {
       return {
         rows: users.map((u) => ({
           ...u,
@@ -169,7 +176,7 @@ function fakeDb() {
       const user = users.find((u) => u.id === params[0]);
       if (!user) return { rows: [] };
       if (params[1] != null) user.name = params[1] as string;
-      user.role = params[2] as 'owner' | 'employee';
+      user.role = params[2] as FakeUser['role'];
       user.store_id = params[3] as string | null;
       user.active = params[4] as boolean;
       return { rows: [user] };
@@ -181,13 +188,51 @@ function fakeDb() {
           : [],
       };
     }
+    if (s.includes('INSERT INTO audit_log')) {
+      audit.push({
+        user_id: params[0],
+        user_email: params[1],
+        action: params[2],
+        detail: params[3],
+        store_id: params[4],
+        created_at: new Date().toISOString(),
+      });
+      return { rows: [] };
+    }
+    if (s.includes('FROM audit_log')) {
+      return {
+        rows: [...audit].reverse().map((a, i) => ({
+          id: `audit-${i}`,
+          user_email: a.user_email,
+          action: a.action,
+          detail: a.detail,
+          created_at: a.created_at,
+          store_name: null,
+        })),
+      };
+    }
+    if (s.includes('UPDATE users SET password_hash')) {
+      const user = users.find((u) => u.id === params[0]);
+      if (user) user.password_hash = params[1] as string;
+      return { rows: [] };
+    }
+    if (s.includes('SELECT store_id FROM promotions')) {
+      return {
+        rows:
+          params[0] === PROMO_OWN
+            ? [{ store_id: STORE_A }]
+            : params[0] === PROMO_OTHER
+              ? [{ store_id: STORE_B }]
+              : [],
+      };
+    }
     if (s.includes('SELECT id FROM stores WHERE code = $1')) {
       return { rows: params[0] === 'STORE-001' ? [{ id: STORE_A }] : [] };
     }
     throw new Error(`fake db: unhandled SQL: ${s}`);
   };
   const pool = { query, connect: async () => { throw new Error('no client'); } } as unknown as Pool;
-  return { pool, users, sessions };
+  return { pool, users, sessions, audit };
 }
 
 /* ------------------------------------------------------------------ flow */
@@ -225,6 +270,22 @@ describe('login + roles flow', () => {
     app.get('/api/owner-thing', requireAuth(pool), requireOwner, (_req, res) => {
       res.json({ ok: true });
     });
+    app.get(
+      '/api/manager-thing',
+      requireAuth(pool),
+      requireManagerOrOwner,
+      (_req, res) => {
+        res.json({ ok: true });
+      },
+    );
+    app.patch(
+      '/api/promotions/:id',
+      requireAuth(pool),
+      requireRowStore(pool, 'promotions', { param: 'id' }),
+      (_req, res) => {
+        res.json({ ok: true });
+      },
+    );
     await new Promise<void>((resolve) => {
       server = app.listen(0, () => resolve());
     });
@@ -377,6 +438,109 @@ describe('login + roles flow', () => {
       body: { email: 'emp@example.com', password: 'emp-pass-1' },
     });
     expect(login.status).toBe(403);
+  });
+
+  it('manager role: store-bound, price-book gate yes, owner gate no', async () => {
+    const noStore = await call('/api/auth/users', {
+      method: 'POST',
+      token: ownerToken,
+      body: { name: 'Mgr', email: 'mgr@example.com', password: 'mgr-pass-1', role: 'manager' },
+    });
+    expect(noStore.status).toBe(400);
+
+    const created = await call('/api/auth/users', {
+      method: 'POST',
+      token: ownerToken,
+      body: {
+        name: 'Mgr',
+        email: 'mgr@example.com',
+        password: 'mgr-pass-1',
+        role: 'manager',
+        storeId: STORE_A,
+      },
+    });
+    expect(created.status).toBe(201);
+    expect(created.json.role).toBe('manager');
+
+    const login = await call('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'mgr@example.com', password: 'mgr-pass-1' },
+    });
+    const mgrToken = login.json.token as string;
+    expect((await call('/api/manager-thing', { token: mgrToken })).status).toBe(200);
+    expect((await call('/api/owner-thing', { token: mgrToken })).status).toBe(403);
+    // Still scoped to the one store.
+    expect(
+      (await call(`/api/thing?storeId=${STORE_B}`, { token: mgrToken })).status,
+    ).toBe(403);
+  });
+
+  it('by-id isolation: another store row is forbidden, own store passes', async () => {
+    const login = await call('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'mgr@example.com', password: 'mgr-pass-1' },
+    });
+    const mgrToken = login.json.token as string;
+    expect(
+      (await call(`/api/promotions/${PROMO_OTHER}`, { method: 'PATCH', token: mgrToken, body: {} })).status,
+    ).toBe(403);
+    expect(
+      (await call(`/api/promotions/${PROMO_OWN}`, { method: 'PATCH', token: mgrToken, body: {} })).status,
+    ).toBe(200);
+    // Owner reaches any store's row; a missing row passes to the handler.
+    expect(
+      (await call(`/api/promotions/${PROMO_OTHER}`, { method: 'PATCH', token: ownerToken, body: {} })).status,
+    ).toBe(200);
+  });
+
+  it('owner password reset kills the session and the old password', async () => {
+    const users = await call('/api/auth/users', { token: ownerToken });
+    const mgr = (users.json as unknown as { id: string; email: string }[]).find(
+      (u) => u.email === 'mgr@example.com',
+    )!;
+    const login = await call('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'mgr@example.com', password: 'mgr-pass-1' },
+    });
+    const oldToken = login.json.token as string;
+    expect((await call('/api/thing', { token: oldToken })).status).toBe(200);
+
+    const reset = await call(`/api/auth/users/${mgr.id}`, {
+      method: 'PATCH',
+      token: ownerToken,
+      body: { password: 'mgr-new-pass-2' },
+    });
+    expect(reset.status).toBe(200);
+    expect((await call('/api/thing', { token: oldToken })).status).toBe(401);
+    const oldLogin = await call('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'mgr@example.com', password: 'mgr-pass-1' },
+    });
+    expect(oldLogin.status).toBe(401);
+    const newLogin = await call('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'mgr@example.com', password: 'mgr-new-pass-2' },
+    });
+    expect(newLogin.status).toBe(200);
+  });
+
+  it('audit log records sign-ins, user changes and resets (owner only)', async () => {
+    const res = await call('/api/auth/audit', { token: ownerToken });
+    expect(res.status).toBe(200);
+    const actions = (res.json as unknown as { action: string }[]).map((a) => a.action);
+    expect(actions).toContain('auth.setup');
+    expect(actions).toContain('auth.login');
+    expect(actions).toContain('auth.login_failed');
+    expect(actions).toContain('user.created');
+    expect(actions).toContain('user.password_reset');
+
+    const mgrLogin = await call('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'mgr@example.com', password: 'mgr-new-pass-2' },
+    });
+    expect(
+      (await call('/api/auth/audit', { token: mgrLogin.json.token as string })).status,
+    ).toBe(403);
   });
 
   it('logout ends the session', async () => {

@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { Pool } from 'pg';
 import { z } from 'zod';
 import { isPgForeignKeyViolation, withTransaction } from '../db';
+import { requireRowStore } from '../auth';
 
 const gameSchema = z.object({
   gameNumber: z.string().min(1).max(40),
@@ -115,7 +116,7 @@ export function lotteryRouter(pool: Pool): Router {
 
   // POST /api/lottery/packs/:id/sell — record tickets sold from a pack.
   // Selling more than the pack holds is rejected, never silently capped.
-  router.post('/packs/:id/sell', async (req: Request, res: Response, next: NextFunction) => {
+  router.post('/packs/:id/sell', requireRowStore(pool, 'lottery_packs', { param: 'id' }), async (req: Request, res: Response, next: NextFunction) => {
     try {
       const body = sellSchema.parse(req.body);
       const result = await withTransaction(async (client) => {
@@ -166,7 +167,7 @@ export function lotteryRouter(pool: Pool): Router {
   // POST /api/lottery/packs/:id/settle — close a pack. The settlement
   // value is what the sold tickets were worth; the owner reconciles it
   // against the cash drawer in the daily close.
-  router.post('/packs/:id/settle', async (req: Request, res: Response, next: NextFunction) => {
+  router.post('/packs/:id/settle', requireRowStore(pool, 'lottery_packs', { param: 'id' }), async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { rows } = await pool.query(
         `UPDATE lottery_packs SET status = 'settled', settled_at = now()

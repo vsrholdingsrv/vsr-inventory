@@ -20,6 +20,7 @@ import { authRouter } from './routes/auth';
 import {
   ownerOnlyWrites,
   requireAuth,
+  requireManagerOrOwner,
   requireOwner,
   scopeEmployeeToStore,
 } from './auth';
@@ -40,27 +41,23 @@ app.get('/health', (_req: Request, res: Response) => {
 // management are owner-only.
 const auth = requireAuth(pool);
 const storeScope = scopeEmployeeToStore(pool);
-// Price-book pull/import/push is owner work; ringing sales is not.
-const commanderOwnerPaths = (
-  req: Request,
-  res: Response,
-  next: NextFunction,
-) => {
-  if (
-    req.method === 'POST' &&
-    (req.path === '/price-book/import' || req.path === '/price-book/push')
-  ) {
-    requireOwner(req, res, next);
-    return;
-  }
-  next();
-};
+// Price-book pull/import/push is manager-or-owner work (v0.3.1);
+// ringing sales is not. Restock-all is a bulk demo op, same gate.
+const managerPaths =
+  (paths: string[]) =>
+  (req: Request, res: Response, next: NextFunction) => {
+    if (req.method === 'POST' && paths.includes(req.path)) {
+      requireManagerOrOwner(req, res, next);
+      return;
+    }
+    next();
+  };
 
 app.use('/api/auth', authRouter(pool));
-app.use('/api/products', auth, storeScope, productsRouter(pool));
+app.use('/api/products', auth, storeScope, managerPaths(['/restock-all']), productsRouter(pool));
 app.use('/api/stores', auth, storeScope, ownerOnlyWrites, storesRouter(pool));
 app.use('/api/movements', auth, storeScope, movementsRouter(pool));
-app.use('/api/commander', auth, storeScope, commanderOwnerPaths, commanderRouter(pool));
+app.use('/api/commander', auth, storeScope, managerPaths(['/price-book/import', '/price-book/push']), commanderRouter(pool));
 app.use('/api/invoices', auth, storeScope, invoicesRouter(pool));
 app.use('/api/dashboard', auth, storeScope, dashboardRouter(pool));
 app.use('/api/promotions', auth, storeScope, promotionsRouter(pool));
