@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   confirmLines,
   createDraft,
+  invoiceWarnings,
   matchInvoiceLines,
   parseOcrRows,
   parseOcrText,
@@ -367,5 +368,61 @@ describe('parseOcrRows — decimal sizes in the name (0.1.14)', () => {
     expect(inv.lines[0].name).toBe('RED BULL 8.4OZ LS');
     expect(inv.lines[0].qty).toBe(48);
     expect(inv.lines[0].unitCostCents).toBe(168);
+  });
+});
+
+
+describe('invoiceWarnings (accuracy checks)', () => {
+  const catalogById = new Map(
+    CATALOG.map((c) => [c.id, { name: c.name, costCents: c.costCents }]),
+  );
+  const line = (over: Partial<Parameters<typeof invoiceWarnings>[0][number]>) => ({
+    name: 'Coca-Cola 20oz',
+    qty: 12,
+    unitCostCents: 110,
+    status: 'matched' as const,
+    productId: 'p-coke',
+    matchReason: 'barcode',
+    ...over,
+  });
+
+  it('stays quiet on a clean invoice', () => {
+    expect(invoiceWarnings([line({})], catalogById, null)).toEqual([]);
+  });
+
+  it('flags a duplicate invoice', () => {
+    const w = invoiceWarnings([line({})], catalogById, {
+      supplier: 'Red Bull Distribution Co',
+      invoiceNumber: '2039427858',
+      status: 'confirmed',
+      createdAt: '2026-12-01T12:00:00Z',
+    });
+    expect(w).toHaveLength(1);
+    expect(w[0]).toContain('Possible duplicate');
+    expect(w[0]).toContain('2039427858');
+  });
+
+  it('flags unmatched and zero-cost lines', () => {
+    const w = invoiceWarnings(
+      [
+        line({ name: 'Mystery Item', status: 'unmatched', productId: null }),
+        line({ name: 'Free Sample', unitCostCents: 0 }),
+      ],
+      catalogById,
+      null,
+    );
+    expect(w.some((x) => x.includes('did not match'))).toBe(true);
+    expect(w.some((x) => x.includes('$0.00'))).toBe(true);
+  });
+
+  it('flags a unit cost far from catalog cost, both directions', () => {
+    const up = invoiceWarnings([line({ unitCostCents: 168 })], catalogById, null);
+    expect(up).toHaveLength(1);
+    expect(up[0]).toContain('+53%');
+    const down = invoiceWarnings([line({ unitCostCents: 60 })], catalogById, null);
+    expect(down).toHaveLength(1);
+    expect(down[0]).toContain('-45%');
+    // A small move is normal pricing, not a warning.
+    expect(invoiceWarnings([line({ unitCostCents: 120 })], catalogById, null)).toEqual([]);
   });
 });

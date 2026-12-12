@@ -501,3 +501,70 @@ export function confirmLines(
   };
   return { draft: updated, movements };
 }
+
+/* ------------------------------------------- accuracy checks (v0.4.0) */
+
+export interface DuplicateInvoice {
+  supplier: string;
+  invoiceNumber: string;
+  status: string;
+  createdAt: string;
+}
+
+function dollars(cents: number): string {
+  return `$${(cents / 100).toFixed(2)}`;
+}
+
+/**
+ * Plain-language warnings to review before confirming a draft:
+ * duplicate invoice, unmatched lines (they never post), zero-cost
+ * lines, and unit costs that jump far from the catalog cost (the
+ * classic OCR misread: $1.68 read as $7.68). Warnings never block —
+ * a human decides; the draft still posts nothing by itself.
+ */
+export function invoiceWarnings(
+  lines: ReadonlyArray<MatchedInvoiceLine>,
+  catalogById: ReadonlyMap<string, { name: string; costCents: number }>,
+  duplicate: DuplicateInvoice | null,
+): string[] {
+  const warnings: string[] = [];
+
+  if (duplicate) {
+    const when = new Date(duplicate.createdAt).toLocaleDateString('en-US');
+    warnings.push(
+      `Possible duplicate: invoice ${duplicate.invoiceNumber} from ${duplicate.supplier} was already scanned on ${when} (${duplicate.status}). Confirming both would double-count this delivery.`,
+    );
+  }
+
+  const unmatched = lines.filter((l) => l.status === 'unmatched');
+  if (unmatched.length > 0) {
+    warnings.push(
+      `${unmatched.length} line${unmatched.length === 1 ? '' : 's'} did not match a catalog product (${unmatched
+        .map((l) => l.name)
+        .slice(0, 3)
+        .join(', ')}${unmatched.length > 3 ? ', …' : ''}). Unmatched lines never post to stock.`,
+    );
+  }
+
+  for (const line of lines) {
+    if (line.unitCostCents === 0) {
+      warnings.push(
+        `"${line.name}" has a $0.00 unit cost — check the scan before confirming.`,
+      );
+      continue;
+    }
+    if (line.status === 'matched' && line.productId) {
+      const catalog = catalogById.get(line.productId);
+      if (catalog && catalog.costCents > 0) {
+        const change = (line.unitCostCents - catalog.costCents) / catalog.costCents;
+        if (Math.abs(change) >= 0.2) {
+          warnings.push(
+            `"${catalog.name}" cost ${dollars(line.unitCostCents)} on this invoice vs ${dollars(catalog.costCents)} in the catalog (${change > 0 ? '+' : ''}${Math.round(change * 100)}%) — real price change, or a misread?`,
+          );
+        }
+      }
+    }
+  }
+
+  return warnings;
+}

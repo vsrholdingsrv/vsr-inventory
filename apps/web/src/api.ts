@@ -129,6 +129,8 @@ export interface InvoiceDraft {
   lines: InvoiceLine[];
   createdAt: string;
   reconciliation?: Reconciliation;
+  /** Accuracy warnings to review before confirming (v0.4.0). */
+  warnings?: string[];
   /** Which reader produced the draft: 'openai' | 'vision' | 'phone'. */
   reader?: string;
   /** The exact text the winning reader read from the photo. */
@@ -532,6 +534,7 @@ interface InvoiceDraftRow {
   status?: string;
   created_at?: string;
   reconciliation?: Reconciliation;
+  warnings?: string[];
   reader?: string;
   rawText?: string;
   lines: {
@@ -566,6 +569,7 @@ function mapInvoiceDraft(row: InvoiceDraftRow): InvoiceDraft {
     })),
     createdAt: row.created_at ?? '',
     reconciliation: row.reconciliation,
+    warnings: row.warnings,
     reader: row.reader,
     rawText: row.rawText,
   };
@@ -1291,4 +1295,45 @@ export interface AuditEntry {
 /** Recent activity + security events (owner only). */
 export async function getAudit(): Promise<AuditEntry[]> {
   return request<AuditEntry[]>('/api/auth/audit');
+}
+
+/* -------------------------------------- profit & shrinkage (v0.4.0) */
+
+export interface ProfitReport {
+  storeId: string | null;
+  from: string;
+  to: string;
+  revenueCents: number;
+  transactions: number;
+  unitsSold: number;
+  cogsCents: number;
+  grossProfitCents: number;
+  grossMarginPct: number | null;
+  lossByType: { type: string; units: number; valueCents: number }[];
+  lossUnits: number;
+  lossValueCents: number;
+  returnUnits: number;
+  inventoryValueCents: number;
+  inventoryUnits: number;
+  turnover: number | null;
+  byProduct: {
+    productId: string;
+    name: string;
+    barcode: string;
+    unitsSold: number;
+    revenueEstCents: number;
+    cogsCents: number;
+    profitEstCents: number;
+  }[];
+}
+
+/** Owner/manager only; a manager is pinned to their own store server-side. */
+export async function getProfitReport(input: {
+  storeId?: string;
+  from: string;
+  to: string;
+}): Promise<ProfitReport> {
+  const q = new URLSearchParams({ from: input.from, to: input.to });
+  if (input.storeId) q.set('storeId', input.storeId);
+  return request<ProfitReport>(`/api/reports/profit?${q.toString()}`);
 }

@@ -8,7 +8,10 @@ import {
   createDraft,
   extractInvoiceHeader,
   InvoiceDraft,
+  invoiceWarnings,
   matchInvoiceLines,
+  type DuplicateInvoice,
+  type MatchedInvoiceLine,
   parseOcrRows,
   reconcileInvoice,
   SampleInvoiceProvider,
@@ -32,6 +35,45 @@ const scanSchema = z.object({
 const confirmSchema = z.object({
   lineIds: z.array(z.string().uuid()).min(1),
 });
+
+/**
+ * Accuracy warnings for a draft (v0.4.0): duplicate invoice number,
+ * unmatched lines, zero costs, unit costs far from catalog cost.
+ * Advisory only — confirming stays a human decision.
+ */
+async function draftWarnings(
+  pool: Pool,
+  draft: { id: string; supplier: string; invoiceNumber: string },
+  matched: ReadonlyArray<MatchedInvoiceLine>,
+  catalog: ReadonlyArray<{ id: string; name: string; cost_cents: number }>,
+): Promise<string[]> {
+  let duplicate: DuplicateInvoice | null = null;
+  if (draft.invoiceNumber) {
+    const { rows } = await pool.query(
+      `SELECT supplier, invoice_number, status, created_at
+         FROM invoice_scans
+        WHERE invoice_number = $1
+          AND lower(supplier) = lower($2)
+          AND id <> $3::uuid
+          AND status <> 'void'
+        ORDER BY created_at DESC
+        LIMIT 1`,
+      [draft.invoiceNumber, draft.supplier, draft.id],
+    );
+    if (rows.length > 0) {
+      duplicate = {
+        supplier: rows[0].supplier,
+        invoiceNumber: rows[0].invoice_number,
+        status: rows[0].status,
+        createdAt: rows[0].created_at,
+      };
+    }
+  }
+  const catalogById = new Map(
+    catalog.map((c) => [c.id, { name: c.name, costCents: c.cost_cents }]),
+  );
+  return invoiceWarnings(matched, catalogById, duplicate);
+}
 
 export function invoicesRouter(pool: Pool): Router {
   const router = Router();
@@ -114,7 +156,11 @@ export function invoicesRouter(pool: Pool): Router {
            FROM invoice_lines WHERE invoice_scan_id = $1 ORDER BY created_at`,
         [draft.id],
       );
-      res.status(201).json({ ...draft, lines });
+      res.status(201).json({
+        ...draft,
+        lines,
+        warnings: await draftWarnings(pool, draft, matched, catalog),
+      });
     } catch (err) {
       next(err);
     }
@@ -188,7 +234,11 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
          FROM invoice_lines WHERE invoice_scan_id = $1 ORDER BY created_at`,
       [draft.id],
     );
-    res.status(201).json({ ...draft, lines });
+    res.status(201).json({
+        ...draft,
+        lines,
+        warnings: await draftWarnings(pool, draft, matched, catalog),
+      });
   } catch (err) {
     if (err instanceof z.ZodError) {
       res.status(400).json({ error: 'Invalid manual invoice', details: err.issues });
@@ -219,7 +269,28 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
            FROM invoice_lines WHERE invoice_scan_id = $1 ORDER BY created_at`,
         [req.params.id],
       );
-      res.json({ ...scans[0], lines });
+      const { rows: catalog } = await pool.query(
+        `SELECT id, name, barcode, cost_cents FROM products`,
+      );
+      const warnings = await draftWarnings(
+        pool,
+        {
+          id: scans[0].id,
+          supplier: scans[0].supplier ?? '',
+          invoiceNumber: scans[0].invoice_number ?? '',
+        },
+        lines.map((l) => ({
+          name: l.name,
+          barcode: l.barcode ?? undefined,
+          qty: l.qty,
+          unitCostCents: l.unit_cost_cents,
+          status: l.status,
+          productId: l.product_id,
+          matchReason: '',
+        })),
+        catalog,
+      );
+      res.json({ ...scans[0], lines, warnings });
     } catch (err) {
       next(err);
     }
@@ -384,6 +455,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
       res.status(201).json({
         ...draft,
         lines,
+        warnings: await draftWarnings(pool, draft, matched, catalog),
         // Which reader won, and the exact text it read — the UI shows this
         // (not the phone's own OCR text) in "What was read from the photo".
         reader,
@@ -496,6 +568,7 @@ router.post('/text', async (req: Request, res: Response, next: NextFunction) => 
     res.status(201).json({
       ...draft,
       lines,
+      warnings: await draftWarnings(pool, draft, matched, catalog),
       reconciliation: reconcileInvoice(body.text, matched),
     });
   } catch (err) {

@@ -455,6 +455,16 @@ export default function InvoiceScan() {
             Draft — {draft.supplier}
             {draft.invoiceNumber ? ` · Invoice ${draft.invoiceNumber}` : ''}
           </h2>
+          {draft.warnings && draft.warnings.length > 0 && (
+            <div className="notice">
+              <strong>Check before posting:</strong>
+              <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+                {draft.warnings.map((w) => (
+                  <li key={w}>{w}</li>
+                ))}
+              </ul>
+            </div>
+          )}
           {draft.reconciliation && !draft.reconciliation.matches && (
             <p className="error">
               These lines do not add up to the invoice totals — check every
