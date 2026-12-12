@@ -26,16 +26,22 @@ const rolloutSchema = z.object({
 export function storesRouter(pool: Pool): Router {
   const router = Router();
 
-  router.get('/', async (_req: Request, res: Response, next: NextFunction) => {
+  router.get('/', async (req: Request, res: Response, next: NextFunction) => {
     try {
       // margin_pct is the store's most common per-product margin (from
       // product_stores); NULL when the store carries nothing yet.
+      // An employee only ever sees their own store (v0.3.0 roles).
+      const employeeStoreId =
+        req.user?.role === 'employee' ? req.user.storeId : null;
       const { rows } = await pool.query(
         `SELECT s.id, s.code, s.name, s.city, s.state, s.address, s.is_home,
                 s.register_id, s.created_at,
                 (SELECT mode() WITHIN GROUP (ORDER BY ps.margin_pct)
                    FROM product_stores ps WHERE ps.store_id = s.id) AS margin_pct
-           FROM stores s ORDER BY s.code`,
+           FROM stores s
+          WHERE ($1::uuid IS NULL OR s.id = $1::uuid)
+          ORDER BY s.code`,
+        [employeeStoreId],
       );
       res.json(rows);
     } catch (err) {
@@ -48,6 +54,10 @@ export function storesRouter(pool: Pool): Router {
       const storeId = await resolveStoreId(pool, req.params.id);
       if (!storeId) {
         res.status(404).json({ error: 'Store not found' });
+        return;
+      }
+      if (req.user?.role === 'employee' && req.user.storeId !== storeId) {
+        res.status(403).json({ error: 'You can only work in your own store' });
         return;
       }
       const { rows } = await pool.query(

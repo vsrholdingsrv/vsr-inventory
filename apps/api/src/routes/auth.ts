@@ -1,0 +1,321 @@
+import { Router, Request, Response, NextFunction } from 'express';
+import { Pool } from 'pg';
+import { z } from 'zod';
+import {
+  createSession,
+  hashPassword,
+  hashToken,
+  requireAuth,
+  requireOwner,
+  verifyPassword,
+  type AuthUser,
+  type Role,
+} from '../auth';
+import { isPgUniqueViolation, isUuid } from '../db';
+
+/**
+ * /api/auth — login, first-run owner setup, and owner user admin.
+ *
+ * There is no default password and no public sign-up. When the users
+ * table is empty, POST /setup creates the first owner (once — after
+ * that it always refuses). The owner then creates employee accounts.
+ */
+
+const credentialsSchema = z.object({
+  email: z.string().trim().toLowerCase().email(),
+  password: z.string().min(1),
+});
+
+const setupSchema = credentialsSchema.extend({
+  name: z.string().trim().min(1),
+  password: z.string().min(8, 'Password must be at least 8 characters'),
+});
+
+const createUserSchema = setupSchema.extend({
+  role: z.enum(['owner', 'employee']),
+  storeId: z.string().uuid().optional(),
+});
+
+const patchUserSchema = z.object({
+  name: z.string().trim().min(1).optional(),
+  role: z.enum(['owner', 'employee']).optional(),
+  storeId: z.string().uuid().nullable().optional(),
+  active: z.boolean().optional(),
+});
+
+interface UserRow {
+  id: string;
+  email: string;
+  name: string;
+  role: Role;
+  store_id: string | null;
+  active: boolean;
+  created_at: string;
+  last_login_at: string | null;
+  store_name?: string | null;
+}
+
+function publicUser(row: UserRow): AuthUser & { active: boolean } {
+  return {
+    id: row.id,
+    email: row.email,
+    name: row.name,
+    role: row.role,
+    storeId: row.store_id,
+    active: row.active,
+  };
+}
+
+/* Login throttling: 10 failures per email in 15 minutes, then a pause.
+   In-memory is fine for the single Render instance this runs on. */
+const LOGIN_FAIL_LIMIT = 10;
+const LOGIN_FAIL_WINDOW_MS = 15 * 60 * 1000;
+const loginFailures = new Map<string, { count: number; firstAt: number }>();
+
+function loginThrottled(email: string): boolean {
+  const entry = loginFailures.get(email);
+  if (!entry) return false;
+  if (Date.now() - entry.firstAt > LOGIN_FAIL_WINDOW_MS) {
+    loginFailures.delete(email);
+    return false;
+  }
+  return entry.count >= LOGIN_FAIL_LIMIT;
+}
+
+function recordLoginFailure(email: string): void {
+  const now = Date.now();
+  const entry = loginFailures.get(email);
+  if (!entry || now - entry.firstAt > LOGIN_FAIL_WINDOW_MS) {
+    loginFailures.set(email, { count: 1, firstAt: now });
+  } else {
+    entry.count += 1;
+  }
+}
+
+export function authRouter(pool: Pool): Router {
+  const router = Router();
+  const auth = requireAuth(pool);
+
+  /** Does the app still need its first owner account? (public) */
+  router.get('/status', async (_req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { rows } = await pool.query<{ n: string }>(
+        `SELECT COUNT(*) AS n FROM users`,
+      );
+      res.json({ needsSetup: Number(rows[0]?.n ?? 0) === 0 });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  /** One-time first-run owner creation. Refuses once any user exists. */
+  router.post('/setup', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = setupSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' });
+        return;
+      }
+      const { name, email, password } = parsed.data;
+      const { rows: existing } = await pool.query<{ n: string }>(
+        `SELECT COUNT(*) AS n FROM users`,
+      );
+      if (Number(existing[0]?.n ?? 0) > 0) {
+        res.status(409).json({ error: 'Owner account already set up — sign in instead' });
+        return;
+      }
+      const passwordHash = await hashPassword(password);
+      const { rows } = await pool.query<UserRow>(
+        `INSERT INTO users (email, name, password_hash, role, store_id)
+         VALUES ($1, $2, $3, 'owner', NULL)
+         RETURNING id, email, name, role, store_id, active, created_at, last_login_at`,
+        [email, name, passwordHash],
+      );
+      const user = rows[0];
+      const token = await createSession(pool, user.id);
+      res.status(201).json({ token, user: publicUser(user) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/login', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = credentialsSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Enter your email and password' });
+        return;
+      }
+      const { email, password } = parsed.data;
+      if (loginThrottled(email)) {
+        res
+          .status(429)
+          .json({ error: 'Too many failed sign-ins. Wait a few minutes and try again.' });
+        return;
+      }
+      const { rows } = await pool.query<UserRow & { password_hash: string }>(
+        `SELECT id, email, name, role, store_id, active, created_at, last_login_at, password_hash
+           FROM users WHERE email = $1`,
+        [email],
+      );
+      const row = rows[0];
+      // Same answer for unknown email and wrong password.
+      if (!row || !(await verifyPassword(password, row.password_hash))) {
+        recordLoginFailure(email);
+        res.status(401).json({ error: 'Wrong email or password' });
+        return;
+      }
+      if (!row.active) {
+        res
+          .status(403)
+          .json({ error: 'This account has been turned off. Ask the owner.' });
+        return;
+      }
+      loginFailures.delete(email);
+      await pool.query(`UPDATE users SET last_login_at = now() WHERE id = $1`, [row.id]);
+      const token = await createSession(pool, row.id);
+      res.json({ token, user: publicUser(row) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/logout', auth, async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const header = req.header('authorization') ?? '';
+      const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+      if (token) {
+        await pool.query(`DELETE FROM sessions WHERE token_hash = $1`, [hashToken(token)]);
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/me', auth, (req: Request, res: Response) => {
+    res.json({ user: req.user });
+  });
+
+  /* ------------------------------------------------------ owner user admin */
+
+  router.get('/users', auth, requireOwner, async (_req, res, next) => {
+    try {
+      const { rows } = await pool.query<UserRow>(
+        `SELECT u.id, u.email, u.name, u.role, u.store_id, u.active,
+                u.created_at, u.last_login_at, s.name AS store_name
+           FROM users u
+           LEFT JOIN stores s ON s.id = u.store_id
+          ORDER BY u.role, u.name`,
+      );
+      res.json(
+        rows.map((r) => ({
+          ...publicUser(r),
+          storeName: r.store_name ?? null,
+          createdAt: r.created_at,
+          lastLoginAt: r.last_login_at,
+        })),
+      );
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/users', auth, requireOwner, async (req, res, next) => {
+    try {
+      const parsed = createUserSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' });
+        return;
+      }
+      const { name, email, password, role, storeId } = parsed.data;
+      if (role === 'employee' && !storeId) {
+        res.status(400).json({ error: 'An employee must be assigned to a store' });
+        return;
+      }
+      const passwordHash = await hashPassword(password);
+      const { rows } = await pool.query<UserRow>(
+        `INSERT INTO users (email, name, password_hash, role, store_id)
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING id, email, name, role, store_id, active, created_at, last_login_at`,
+        [email, name, passwordHash, role, role === 'owner' ? null : storeId],
+      );
+      res.status(201).json(publicUser(rows[0]));
+    } catch (err) {
+      if (isPgUniqueViolation(err)) {
+        res.status(409).json({ error: 'That email already has an account' });
+        return;
+      }
+      next(err);
+    }
+  });
+
+  router.patch('/users/:id', auth, requireOwner, async (req, res, next) => {
+    try {
+      if (!isUuid(req.params.id)) {
+        res.status(404).json({ error: 'User not found' });
+        return;
+      }
+      const parsed = patchUserSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' });
+        return;
+      }
+      const { rows: currentRows } = await pool.query<UserRow>(
+        `SELECT id, email, name, role, store_id, active, created_at, last_login_at
+           FROM users WHERE id = $1::uuid`,
+        [req.params.id],
+      );
+      const current = currentRows[0];
+      if (!current) {
+        res.status(404).json({ error: 'User not found' });
+        return;
+      }
+      const nextRole = parsed.data.role ?? current.role;
+      const nextActive = parsed.data.active ?? current.active;
+      const nextStoreId =
+        nextRole === 'owner'
+          ? null
+          : parsed.data.storeId !== undefined
+            ? parsed.data.storeId
+            : current.store_id;
+      if (nextRole === 'employee' && !nextStoreId) {
+        res.status(400).json({ error: 'An employee must be assigned to a store' });
+        return;
+      }
+      if (current.id === req.user?.id && (!nextActive || nextRole !== 'owner')) {
+        res
+          .status(400)
+          .json({ error: 'You cannot turn off or demote your own owner account' });
+        return;
+      }
+      // Never leave the business with no active owner.
+      if (current.role === 'owner' && current.active && (nextRole !== 'owner' || !nextActive)) {
+        const { rows: owners } = await pool.query<{ n: string }>(
+          `SELECT COUNT(*) AS n FROM users WHERE role = 'owner' AND active = TRUE AND id <> $1::uuid`,
+          [current.id],
+        );
+        if (Number(owners[0]?.n ?? 0) === 0) {
+          res.status(400).json({ error: 'There must always be at least one active owner' });
+          return;
+        }
+      }
+      const { rows } = await pool.query<UserRow>(
+        `UPDATE users
+            SET name = COALESCE($2, name), role = $3, store_id = $4, active = $5
+          WHERE id = $1::uuid
+          RETURNING id, email, name, role, store_id, active, created_at, last_login_at`,
+        [current.id, parsed.data.name ?? null, nextRole, nextStoreId, nextActive],
+      );
+      // Turning an account off ends its live sessions immediately.
+      if (!nextActive) {
+        await pool.query(`DELETE FROM sessions WHERE user_id = $1`, [current.id]);
+      }
+      res.json(publicUser(rows[0]));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  return router;
+}

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Overview from './components/Overview';
 import Scan from './components/Scan';
 import PosTerminal from './components/PosTerminal';
@@ -15,6 +15,14 @@ import Lottery from './components/Lottery';
 import Ordering from './components/Ordering';
 import DailyClose from './components/DailyClose';
 import Billing from './components/Billing';
+import Login from './components/Login';
+import Users from './components/Users';
+import {
+  getMe,
+  logout,
+  onUnauthorized,
+  type AuthUser,
+} from './api';
 
 const TABS = [
   'Overview',
@@ -33,27 +41,79 @@ const TABS = [
   'Ordering',
   'Daily Close',
   'Billing',
+  'Users',
 ] as const;
 
 type Tab = (typeof TABS)[number];
 
+/** Tabs an employee never sees: store admin, price management, billing, users. */
+const OWNER_ONLY_TABS: ReadonlySet<Tab> = new Set([
+  'Commander Pull',
+  'Stores',
+  'Price Book',
+  'Billing',
+  'Users',
+]);
+
 export default function App() {
   const [tab, setTab] = useState<Tab>('Overview');
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [checking, setChecking] = useState(true);
+
+  useEffect(() => {
+    onUnauthorized(() => setUser(null));
+    getMe()
+      .then((me) => setUser(me))
+      .finally(() => setChecking(false));
+  }, []);
+
+  if (checking) {
+    return (
+      <div className="login-wrap">
+        <p className="muted">Loading VSR Inventory…</p>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <Login onSignedIn={setUser} />;
+  }
+
+  const visibleTabs = TABS.filter(
+    (t) => user.role === 'owner' || !OWNER_ONLY_TABS.has(t),
+  );
+  const activeTab = visibleTabs.includes(tab) ? tab : 'Overview';
+
+  async function signOut() {
+    await logout();
+    setUser(null);
+    setTab('Overview');
+  }
 
   return (
     <div className="app">
-      <header className="app-header">
-        <h1>VSR Inventory</h1>
-        <p>Ledger-based inventory for Verifone Commander convenience stores.</p>
+      <header className="app-header header-row">
+        <div>
+          <h1>VSR Inventory</h1>
+          <p>Ledger-based inventory for Verifone Commander convenience stores.</p>
+        </div>
+        <div className="user-chip">
+          <span>
+            {user.name} · <span className="badge">{user.role}</span>
+          </span>
+          <button className="secondary" onClick={signOut}>
+            Sign out
+          </button>
+        </div>
       </header>
 
       <nav className="tabs" aria-label="Screens">
-        {TABS.map((t) => (
+        {visibleTabs.map((t) => (
           <button
             key={t}
-            className={tab === t ? 'active' : ''}
+            className={activeTab === t ? 'active' : ''}
             onClick={() => setTab(t)}
-            aria-current={tab === t ? 'page' : undefined}
+            aria-current={activeTab === t ? 'page' : undefined}
           >
             {t}
           </button>
@@ -61,22 +121,23 @@ export default function App() {
       </nav>
 
       <main>
-        {tab === 'Overview' && <Overview />}
-        {tab === 'Scan' && <Scan />}
-        {tab === 'POS Terminal' && <PosTerminal />}
-        {tab === 'Commander Pull' && <CommanderPull />}
-        {tab === 'Invoice Scan' && <InvoiceScan />}
-        {tab === 'Stores' && <Stores />}
-        {tab === 'Receive' && <Receive />}
-        {tab === 'Cycle Count' && <CycleCount />}
-        {tab === 'Ledger' && <Ledger />}
-        {tab === 'Price Book' && <PriceBook />}
-        {tab === 'Promotions' && <Promotions />}
-        {tab === 'Fuel' && <Fuel />}
-        {tab === 'Lottery' && <Lottery />}
-        {tab === 'Ordering' && <Ordering />}
-        {tab === 'Daily Close' && <DailyClose />}
-        {tab === 'Billing' && <Billing />}
+        {activeTab === 'Overview' && <Overview />}
+        {activeTab === 'Scan' && <Scan />}
+        {activeTab === 'POS Terminal' && <PosTerminal />}
+        {activeTab === 'Commander Pull' && <CommanderPull />}
+        {activeTab === 'Invoice Scan' && <InvoiceScan />}
+        {activeTab === 'Stores' && <Stores />}
+        {activeTab === 'Receive' && <Receive />}
+        {activeTab === 'Cycle Count' && <CycleCount />}
+        {activeTab === 'Ledger' && <Ledger />}
+        {activeTab === 'Price Book' && <PriceBook />}
+        {activeTab === 'Promotions' && <Promotions />}
+        {activeTab === 'Fuel' && <Fuel />}
+        {activeTab === 'Lottery' && <Lottery />}
+        {activeTab === 'Ordering' && <Ordering />}
+        {activeTab === 'Daily Close' && <DailyClose />}
+        {activeTab === 'Billing' && <Billing />}
+        {activeTab === 'Users' && <Users />}
       </main>
     </div>
   );

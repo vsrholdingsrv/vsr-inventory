@@ -197,9 +197,41 @@ interface CommanderPriceBookRow {
 
 /* -------------------------------------------------------------- plumbing */
 
+/* Login session token (v0.3.0). Stored in localStorage; sent as a
+   Bearer token on every API call. A 401 from any call clears it and
+   notifies the app shell, which returns to the login screen. */
+const TOKEN_KEY = 'vsr_token';
+let unauthorizedHandler: (() => void) | null = null;
+
+export function getToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setToken(token: string | null): void {
+  try {
+    if (token) localStorage.setItem(TOKEN_KEY, token);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    // Private-mode storage failure: the session just won't persist.
+  }
+}
+
+export function onUnauthorized(handler: () => void): void {
+  unauthorizedHandler = handler;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = getToken();
   const res = await fetch(`${API_BASE_URL}${path}`, {
-    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(init?.headers ?? {}),
+    },
     ...init,
   });
   if (!res.ok) {
@@ -210,7 +242,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // Keep the HTTP status text when the body is not JSON.
     }
-    throw new Error(`API ${res.status}: ${detail}`);
+    if (res.status === 401 && token) {
+      setToken(null);
+      unauthorizedHandler?.();
+    }
+    throw new Error(detail);
   }
   return (await res.json()) as T;
 }
@@ -1136,5 +1172,101 @@ export async function subscribe(input: {
   return request('/api/billing/subscribe', {
     method: 'POST',
     body: JSON.stringify({ storeId: sid, plan: input.plan, priceCents: input.priceCents }),
+  });
+}
+
+/* ------------------------------------------------- login + roles (v0.3.0) */
+
+export type Role = 'owner' | 'employee';
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+  role: Role;
+  /** Employee's store; null for an owner (every store). */
+  storeId: string | null;
+  active?: boolean;
+}
+
+export interface ManagedUser extends AuthUser {
+  storeName: string | null;
+  createdAt: string;
+  lastLoginAt: string | null;
+}
+
+/** True when no account exists yet and the owner setup screen should show. */
+export async function getAuthStatus(): Promise<{ needsSetup: boolean }> {
+  return request('/api/auth/status');
+}
+
+/** One-time first-run owner creation. Stores the session token. */
+export async function setupOwner(input: {
+  name: string;
+  email: string;
+  password: string;
+}): Promise<AuthUser> {
+  const res = await request<{ token: string; user: AuthUser }>('/api/auth/setup', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  setToken(res.token);
+  return res.user;
+}
+
+export async function login(email: string, password: string): Promise<AuthUser> {
+  const res = await request<{ token: string; user: AuthUser }>('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ email, password }),
+  });
+  setToken(res.token);
+  return res.user;
+}
+
+export async function logout(): Promise<void> {
+  try {
+    await request('/api/auth/logout', { method: 'POST', body: JSON.stringify({}) });
+  } finally {
+    setToken(null);
+  }
+}
+
+/** The signed-in user, or null when the stored token is missing/dead. */
+export async function getMe(): Promise<AuthUser | null> {
+  if (!getToken()) return null;
+  try {
+    const res = await request<{ user: AuthUser }>('/api/auth/me');
+    return res.user;
+  } catch {
+    return null;
+  }
+}
+
+/* Owner-only user admin. */
+
+export async function listUsers(): Promise<ManagedUser[]> {
+  return request<ManagedUser[]>('/api/auth/users');
+}
+
+export async function createUser(input: {
+  name: string;
+  email: string;
+  password: string;
+  role: Role;
+  storeId?: string;
+}): Promise<AuthUser> {
+  return request<AuthUser>('/api/auth/users', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function updateUser(
+  id: string,
+  patch: { name?: string; role?: Role; storeId?: string | null; active?: boolean },
+): Promise<AuthUser> {
+  return request<AuthUser>(`/api/auth/users/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
   });
 }

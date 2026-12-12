@@ -386,3 +386,40 @@ CREATE TABLE IF NOT EXISTS subscriptions (
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (store_id, plan)
 );
+
+-- ============================================================ v0.3.0: login + roles
+-- Owner / employee accounts. The owner sees every store and manages
+-- users, billing and store settings; an employee is tied to one store
+-- and runs day-to-day operations there. Passwords are scrypt hashes
+-- (see src/auth.ts) — never plaintext, never reversible. Sessions are
+-- opaque random tokens; only their SHA-256 hash is stored, so a leaked
+-- database row cannot be replayed as a login.
+--
+-- First run: when `users` is empty the app offers a one-time owner
+-- setup screen. There is no default password anywhere.
+
+CREATE TABLE IF NOT EXISTS users (
+  id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  email         TEXT NOT NULL UNIQUE,          -- stored lowercase
+  name          TEXT NOT NULL,
+  password_hash TEXT NOT NULL,                 -- scrypt$N$r$p$salt$hash
+  role          TEXT NOT NULL CHECK (role IN ('owner', 'employee')),
+  store_id      UUID REFERENCES stores(id) ON DELETE SET NULL,
+  active        BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_login_at TIMESTAMPTZ,
+  -- An employee always belongs to exactly one store; an owner is not
+  -- tied to a store (NULL = every store).
+  CHECK (role = 'owner' OR store_id IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS idx_users_store ON users (store_id);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,             -- SHA-256 hex of the bearer token
+  expires_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions (user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions (expires_at);

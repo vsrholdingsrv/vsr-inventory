@@ -1,0 +1,213 @@
+import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import { promisify } from 'node:util';
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
+import type { Pool } from 'pg';
+import { resolveStoreId } from './db';
+
+/**
+ * Login + roles (v0.3.0).
+ *
+ * Passwords: scrypt (Node built-in, no native dependency to break on
+ * Render) with a per-user salt, stored as `scrypt$N$r$p$salt$hash`.
+ * Sessions: opaque 32-byte random bearer tokens; only the SHA-256 hash
+ * is stored, so a leaked sessions row cannot be replayed as a login.
+ * Roles: 'owner' (every store, user admin, billing, store settings)
+ * and 'employee' (tied to one store, day-to-day operations there).
+ */
+
+export type Role = 'owner' | 'employee';
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+  role: Role;
+  /** Employee's store; null for an owner (every store). */
+  storeId: string | null;
+}
+
+declare global {
+  // eslint-disable-next-line @typescript-eslint/no-namespace
+  namespace Express {
+    interface Request {
+      user?: AuthUser;
+    }
+  }
+}
+
+/* ------------------------------------------------------------- passwords */
+
+const scryptAsync = promisify(scrypt) as (
+  password: string,
+  salt: Buffer,
+  keylen: number,
+  options: { N: number; r: number; p: number },
+) => Promise<Buffer>;
+
+const SCRYPT = { N: 16384, r: 8, p: 1, keylen: 64 } as const;
+
+export async function hashPassword(password: string): Promise<string> {
+  const salt = randomBytes(16);
+  const hash = await scryptAsync(password, salt, SCRYPT.keylen, SCRYPT);
+  return [
+    'scrypt',
+    SCRYPT.N,
+    SCRYPT.r,
+    SCRYPT.p,
+    salt.toString('base64'),
+    hash.toString('base64'),
+  ].join('$');
+}
+
+export async function verifyPassword(
+  password: string,
+  stored: string,
+): Promise<boolean> {
+  const parts = stored.split('$');
+  if (parts.length !== 6 || parts[0] !== 'scrypt') return false;
+  const N = Number(parts[1]);
+  const r = Number(parts[2]);
+  const p = Number(parts[3]);
+  if (!Number.isInteger(N) || !Number.isInteger(r) || !Number.isInteger(p)) {
+    return false;
+  }
+  const salt = Buffer.from(parts[4], 'base64');
+  const expected = Buffer.from(parts[5], 'base64');
+  if (salt.length === 0 || expected.length === 0) return false;
+  const actual = await scryptAsync(password, salt, expected.length, {
+    N,
+    r,
+    p,
+  });
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
+/* -------------------------------------------------------------- sessions */
+
+export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+
+export function newSessionToken(): string {
+  return randomBytes(32).toString('base64url');
+}
+
+export function hashToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
+}
+
+export async function createSession(
+  pool: Pool,
+  userId: string,
+): Promise<string> {
+  const token = newSessionToken();
+  const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
+  await pool.query(
+    `INSERT INTO sessions (user_id, token_hash, expires_at) VALUES ($1, $2, $3)`,
+    [userId, hashToken(token), expiresAt],
+  );
+  return token;
+}
+
+/* ------------------------------------------------------------ middleware */
+
+/** Reject the request unless it carries a live session for an active user. */
+export function requireAuth(pool: Pool): RequestHandler {
+  return async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const header = req.header('authorization') ?? '';
+      const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+      if (!token) {
+        res.status(401).json({ error: 'Not signed in' });
+        return;
+      }
+      const { rows } = await pool.query(
+        `SELECT u.id, u.email, u.name, u.role, u.store_id
+           FROM sessions s
+           JOIN users u ON u.id = s.user_id
+          WHERE s.token_hash = $1
+            AND s.expires_at > now()
+            AND u.active = TRUE`,
+        [hashToken(token)],
+      );
+      if (rows.length === 0) {
+        res.status(401).json({ error: 'Session expired — sign in again' });
+        return;
+      }
+      const row = rows[0] as {
+        id: string;
+        email: string;
+        name: string;
+        role: Role;
+        store_id: string | null;
+      };
+      req.user = {
+        id: row.id,
+        email: row.email,
+        name: row.name,
+        role: row.role,
+        storeId: row.store_id,
+      };
+      next();
+    } catch (err) {
+      next(err);
+    }
+  };
+}
+
+/** Owner-only gate. Run after requireAuth. */
+export function requireOwner(req: Request, res: Response, next: NextFunction) {
+  if (req.user?.role !== 'owner') {
+    res.status(403).json({ error: 'Owner access only' });
+    return;
+  }
+  next();
+}
+
+/** Owner-only for writes; reads pass through (e.g. the stores list). */
+export function ownerOnlyWrites(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) {
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    next();
+    return;
+  }
+  requireOwner(req, res, next);
+}
+
+/**
+ * Employee store scoping: if the request names a store (query or body
+ * `storeId`, UUID or code) and it is not the employee's own store,
+ * reject it. Owners pass through. Requests that name no store pass —
+ * the web app always sends the employee's store, and GET /api/stores
+ * only ever returns that one store to an employee.
+ */
+export function scopeEmployeeToStore(pool: Pool): RequestHandler {
+  return async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const user = req.user;
+      if (!user || user.role === 'owner') {
+        next();
+        return;
+      }
+      const named =
+        (typeof req.query.storeId === 'string' && req.query.storeId) ||
+        (req.body && typeof req.body.storeId === 'string' && req.body.storeId) ||
+        null;
+      if (!named) {
+        next();
+        return;
+      }
+      const resolved = await resolveStoreId(pool, named);
+      if (resolved !== user.storeId) {
+        res
+          .status(403)
+          .json({ error: 'You can only work in your own store' });
+        return;
+      }
+      next();
+    } catch (err) {
+      next(err);
+    }
+  };
+}

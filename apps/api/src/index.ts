@@ -16,6 +16,13 @@ import { lotteryRouter } from './routes/lottery';
 import { orderingRouter } from './routes/ordering';
 import { dailyCloseRouter } from './routes/dailyClose';
 import { billingRouter } from './routes/billing';
+import { authRouter } from './routes/auth';
+import {
+  ownerOnlyWrites,
+  requireAuth,
+  requireOwner,
+  scopeEmployeeToStore,
+} from './auth';
 
 export const app = express();
 
@@ -26,18 +33,42 @@ app.get('/health', (_req: Request, res: Response) => {
   res.json({ status: 'ok', service: 'vsr-inventory-api', commanderMode: 'simulated' });
 });
 
-app.use('/api/products', productsRouter(pool));
-app.use('/api/stores', storesRouter(pool));
-app.use('/api/movements', movementsRouter(pool));
-app.use('/api/commander', commanderRouter(pool));
-app.use('/api/invoices', invoicesRouter(pool));
-app.use('/api/dashboard', dashboardRouter(pool));
-app.use('/api/promotions', promotionsRouter(pool));
-app.use('/api/fuel', fuelRouter(pool));
-app.use('/api/lottery', lotteryRouter(pool));
-app.use('/api/ordering', orderingRouter(pool));
-app.use('/api/daily-closes', dailyCloseRouter(pool));
-app.use('/api/billing', billingRouter(pool));
+// Login + roles (v0.3.0): /api/auth carries its own gates (status,
+// setup and login are public; user admin is owner-only inside the
+// router). Every other /api route needs a live session; employees are
+// scoped to their own store; billing, store writes and price-book
+// management are owner-only.
+const auth = requireAuth(pool);
+const storeScope = scopeEmployeeToStore(pool);
+// Price-book pull/import/push is owner work; ringing sales is not.
+const commanderOwnerPaths = (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  if (
+    req.method === 'POST' &&
+    (req.path === '/price-book/import' || req.path === '/price-book/push')
+  ) {
+    requireOwner(req, res, next);
+    return;
+  }
+  next();
+};
+
+app.use('/api/auth', authRouter(pool));
+app.use('/api/products', auth, storeScope, productsRouter(pool));
+app.use('/api/stores', auth, storeScope, ownerOnlyWrites, storesRouter(pool));
+app.use('/api/movements', auth, storeScope, movementsRouter(pool));
+app.use('/api/commander', auth, storeScope, commanderOwnerPaths, commanderRouter(pool));
+app.use('/api/invoices', auth, storeScope, invoicesRouter(pool));
+app.use('/api/dashboard', auth, storeScope, dashboardRouter(pool));
+app.use('/api/promotions', auth, storeScope, promotionsRouter(pool));
+app.use('/api/fuel', auth, storeScope, fuelRouter(pool));
+app.use('/api/lottery', auth, storeScope, lotteryRouter(pool));
+app.use('/api/ordering', auth, storeScope, orderingRouter(pool));
+app.use('/api/daily-closes', auth, storeScope, dailyCloseRouter(pool));
+app.use('/api/billing', auth, requireOwner, billingRouter(pool));
 
 // 404 for unknown API routes.
 app.use('/api', (_req: Request, res: Response) => {
