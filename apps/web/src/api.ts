@@ -1337,3 +1337,89 @@ export async function getProfitReport(input: {
   if (input.storeId) q.set('storeId', input.storeId);
   return request<ProfitReport>(`/api/reports/profit?${q.toString()}`);
 }
+
+/* --------------------------------------- CSV sales imports (v0.5.0) */
+
+export interface ColumnMapping {
+  barcode: string | null;
+  qty: string | null;
+  unitPrice: string | null;
+  lineTotal: string | null;
+  name: string | null;
+}
+
+export interface ImportLine {
+  barcode: string;
+  name: string;
+  qty: number;
+  unitPriceCents: number | null;
+  lineTotalCents: number | null;
+  productId: string | null;
+  productName: string | null;
+  onHand: number | null;
+  status: 'posted' | 'unmatched' | 'insufficient_stock' | 'invalid';
+  detail: string | null;
+}
+
+export interface ImportSummary {
+  rowCount: number;
+  postedCount: number;
+  blockedCount: number;
+  totalUnits: number;
+  totalCents: number;
+  revenueEstimated: boolean;
+}
+
+export interface ImportPreview {
+  fatal: string | null;
+  headers: string[];
+  mapping: ColumnMapping;
+  lines: ImportLine[];
+  summary?: ImportSummary;
+  duplicateFile: { filename: string; createdAt: string } | null;
+}
+
+export interface SalesImport {
+  id: string;
+  storeId: string;
+  storeName: string;
+  filename: string;
+  status: string;
+  rowCount: number;
+  postedCount: number;
+  blockedCount: number;
+  totalUnits: number;
+  totalCents: number;
+  revenueEstimated: boolean;
+  createdAt: string;
+}
+
+/** Preview a sales CSV. Posts nothing. Owner/manager only. */
+export async function previewSalesImport(input: {
+  storeId: string;
+  csvText: string;
+  mapping?: Partial<ColumnMapping>;
+}): Promise<ImportPreview> {
+  return request<ImportPreview>('/api/imports/sales/preview', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+/** Confirm and post a sales CSV import. */
+export async function confirmSalesImport(input: {
+  storeId: string;
+  filename: string;
+  csvText: string;
+  mapping?: Partial<ColumnMapping>;
+}): Promise<{ id: string; lines: ImportLine[]; summary: ImportSummary }> {
+  return request('/api/imports/sales', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function listSalesImports(storeId?: string): Promise<SalesImport[]> {
+  const q = storeId ? `?storeId=${encodeURIComponent(storeId)}` : '';
+  return request<SalesImport[]>(`/api/imports/sales${q}`);
+}

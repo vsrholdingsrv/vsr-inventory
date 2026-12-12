@@ -9,6 +9,7 @@ const ACTION_LABELS: Record<string, string> = {
   'user.updated': 'User updated',
   'user.password_reset': 'Password reset',
   'price_book.push': 'Prices pushed',
+  'sales_import.confirmed': 'CSV sales imported',
 };
 
 /**

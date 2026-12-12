@@ -462,3 +462,46 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 CREATE INDEX IF NOT EXISTS idx_audit_log_created_at
   ON audit_log (created_at DESC);
+
+-- --------------------------------------------- CSV sales imports (v0.5.0)
+-- Bridge until live Commander sync: the store exports a sales report,
+-- uploads the CSV, reviews a preview, then confirms. Nothing posts
+-- before confirm; the file hash makes re-importing the same file a
+-- refusal, not a double deduction. Source stays 'csv-import' forever —
+-- imported sales are never dressed up as live Commander data.
+CREATE TABLE IF NOT EXISTS sales_imports (
+  id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  store_id        UUID NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+  filename        TEXT NOT NULL,
+  file_hash       TEXT NOT NULL,
+  status          TEXT NOT NULL DEFAULT 'confirmed'
+                  CHECK (status IN ('confirmed', 'void')),
+  row_count       INTEGER NOT NULL DEFAULT 0,
+  posted_count    INTEGER NOT NULL DEFAULT 0,
+  blocked_count   INTEGER NOT NULL DEFAULT 0,
+  total_units     INTEGER NOT NULL DEFAULT 0,
+  total_cents     INTEGER NOT NULL DEFAULT 0,
+  revenue_estimated BOOLEAN NOT NULL DEFAULT FALSE,
+  created_by      UUID REFERENCES users(id) ON DELETE SET NULL,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (store_id, file_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_sales_imports_store_created
+  ON sales_imports (store_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS sales_import_lines (
+  id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  import_id         UUID NOT NULL REFERENCES sales_imports(id) ON DELETE CASCADE,
+  product_id        UUID REFERENCES products(id) ON DELETE SET NULL,
+  barcode           TEXT,
+  name              TEXT,
+  qty               INTEGER NOT NULL,
+  unit_price_cents  INTEGER,
+  line_total_cents  INTEGER,
+  status            TEXT NOT NULL
+                    CHECK (status IN ('posted', 'unmatched', 'insufficient_stock', 'invalid')),
+  detail            TEXT,
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_sales_import_lines_import
+  ON sales_import_lines (import_id);

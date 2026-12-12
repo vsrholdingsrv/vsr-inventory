@@ -18,6 +18,7 @@ import { dailyCloseRouter } from './routes/dailyClose';
 import { billingRouter } from './routes/billing';
 import { authRouter } from './routes/auth';
 import { reportsRouter } from './routes/reports';
+import { importsRouter } from './routes/imports';
 import {
   ownerOnlyWrites,
   requireAuth,
@@ -68,6 +69,7 @@ app.use('/api/ordering', auth, storeScope, orderingRouter(pool));
 app.use('/api/daily-closes', auth, storeScope, dailyCloseRouter(pool));
 app.use('/api/billing', auth, requireOwner, billingRouter(pool));
 app.use('/api/reports', auth, storeScope, reportsRouter(pool));
+app.use('/api/imports', auth, storeScope, importsRouter(pool));
 
 // 404 for unknown API routes.
 app.use('/api', (_req: Request, res: Response) => {

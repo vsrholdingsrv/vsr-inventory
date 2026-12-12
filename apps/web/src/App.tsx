@@ -19,6 +19,7 @@ import Login from './components/Login';
 import Users from './components/Users';
 import Audit from './components/Audit';
 import Reports from './components/Reports';
+import Imports from './components/Imports';
 import {
   getMe,
   logout,
@@ -43,6 +44,7 @@ const TABS = [
   'Ordering',
   'Daily Close',
   'Reports',
+  'Imports',
   'Billing',
   'Users',
   'Audit',
@@ -59,7 +61,7 @@ const OWNER_ONLY_TABS: ReadonlySet<Tab> = new Set([
 ]);
 
 /** Manager-or-owner tabs: price-book pull/push. Employees never see them. */
-const MANAGER_TABS: ReadonlySet<Tab> = new Set(['Commander Pull', 'Price Book', 'Reports']);
+const MANAGER_TABS: ReadonlySet<Tab> = new Set(['Commander Pull', 'Price Book', 'Reports', 'Imports']);
 
 export default function App() {
   const [tab, setTab] = useState<Tab>('Overview');
@@ -146,6 +148,7 @@ export default function App() {
         {activeTab === 'Ordering' && <Ordering />}
         {activeTab === 'Daily Close' && <DailyClose />}
         {activeTab === 'Reports' && <Reports user={user} />}
+        {activeTab === 'Imports' && <Imports user={user} />}
         {activeTab === 'Billing' && <Billing />}
         {activeTab === 'Users' && <Users />}
         {activeTab === 'Audit' && <Audit />}
