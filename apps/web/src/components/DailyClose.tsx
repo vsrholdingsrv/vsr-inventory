@@ -73,30 +73,64 @@ export default function DailyClose() {
   return (
     <div>
       <div className="notice">
-        Daily Close — the daily book. Expected sales are computed from the day's register
-        transactions, never typed in; you count the drawer and enter card and lottery totals. The
-        over/short is derived, so the book cannot be fudged by typing.
+        Daily Close — expected merchandise sales come from CSV imports for the
+        selected UTC date. Simulated transactions are excluded. Cash and card
+        amounts should cover the same merchandise sales, excluding tax, fuel,
+        and lottery. Import the complete day's sales before closing.
       </div>
       {error && <p className="error">{error}</p>}
       {message && <p>{message}</p>}
       <div className="card">
         <h2>Close a day</h2>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <input type="date" value={closeDate} onChange={(e) => setCloseDate(e.target.value)} />
+          <input
+            type="date"
+            value={closeDate}
+            onChange={(e) => setCloseDate(e.target.value)}
+          />
           <label>
             Counted cash ${' '}
-            <input type="number" min={0} step="0.01" value={cash} style={{ width: 100 }} onChange={(e) => setCash(e.target.value)} />
+            <input
+              type="number"
+              min={0}
+              step="0.01"
+              value={cash}
+              style={{ width: 100 }}
+              onChange={(e) => setCash(e.target.value)}
+            />
           </label>
           <label>
             Card ${' '}
-            <input type="number" min={0} step="0.01" value={card} style={{ width: 100 }} onChange={(e) => setCard(e.target.value)} />
+            <input
+              type="number"
+              min={0}
+              step="0.01"
+              value={card}
+              style={{ width: 100 }}
+              onChange={(e) => setCard(e.target.value)}
+            />
           </label>
           <label>
             Lottery ${' '}
-            <input type="number" min={0} step="0.01" value={lottery} style={{ width: 100 }} onChange={(e) => setLottery(e.target.value)} />
+            <input
+              type="number"
+              min={0}
+              step="0.01"
+              value={lottery}
+              style={{ width: 100 }}
+              onChange={(e) => setLottery(e.target.value)}
+            />
           </label>
-          <input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Notes (optional)" />
-          <button className="primary" onClick={() => void close()} disabled={busy}>
+          <input
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            placeholder="Notes (optional)"
+          />
+          <button
+            className="primary"
+            onClick={() => void close()}
+            disabled={busy}
+          >
             Close day
           </button>
         </div>
@@ -125,7 +159,11 @@ export default function DailyClose() {
                   <td>{dollars(c.expected_sales_cents)}</td>
                   <td>{dollars(c.counted_cash_cents)}</td>
                   <td>{dollars(c.card_cents)}</td>
-                  <td style={{ color: c.over_short_cents < 0 ? 'red' : 'inherit' }}>
+                  <td
+                    style={{
+                      color: c.over_short_cents < 0 ? 'red' : 'inherit',
+                    }}
+                  >
                     {c.over_short_cents >= 0 ? '+' : ''}
                     {dollars(c.over_short_cents)}
                   </td>

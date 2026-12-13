@@ -1,5 +1,18 @@
 # VSR Inventory
 
+## v0.6: complete store operations
+
+Owner/manager/employee accounts, enforced store assignments, a global store selector,
+vendor editing/archiving, per-store product setup, reviewed purchase-order email
+and export, CSV sales imports, and profit/shrinkage reporting are implemented.
+Live Verifone sales, price updates and fuel synchronization remain pending.
+
+**Deployment now requires an initial owner account and configured browser
+origins.** Read [Operations and setup](docs/OPERATIONS.md) before deploying.
+Node 22.12+ is required. The website brochure in `website/` is separate from
+the authenticated application and has not been redeployed by this change.
+
+
 Ledger-based inventory for convenience stores, built to plug into a live
 Verifone Commander POS. One dashboard per store: what came in, what sold,
 what's on the shelf right now, and what needs reordering — with the numbers
@@ -97,7 +110,7 @@ vsr-inventory/
 
 ## Prerequisites
 
-- Node.js 20+ and npm 10+
+- Node.js 22.12+ and npm 10+
 - Docker + Docker Compose (for the containerized local run), or a local
   Postgres 15 if you run the apps directly
 

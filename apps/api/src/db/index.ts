@@ -28,8 +28,9 @@ export function requireDatabaseUrl(): string {
 /** Run work inside a single transaction; rolls back on any error. */
 export async function withTransaction<T>(
   fn: (client: PoolClient) => Promise<T>,
+  database: Pool = pool,
 ): Promise<T> {
-  const client = await pool.connect();
+  const client = await database.connect();
   try {
     await client.query('BEGIN');
     const result = await fn(client);

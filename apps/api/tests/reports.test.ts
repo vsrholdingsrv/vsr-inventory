@@ -9,7 +9,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import express, { type Express } from 'express';
 import type { Pool } from 'pg';
-import { requireAuth, scopeEmployeeToStore } from '../src/auth';
+import { requireAuth, scopeEmployeeToStore } from '../src/legacyAuth';
 import { reportsRouter } from '../src/routes/reports';
 
 const STORE_A = '4be72c43-e888-4845-8fa0-38fd718312cc';
@@ -38,7 +38,11 @@ function fakePool(): Pool {
       seenStoreParams.push(params[2] ?? null);
       return { rows: [{ revenue_cents: 10000, transactions: 40 }] };
     }
-    if (s.includes("m.type = 'sale'") && s.includes('units_sold') && !s.includes('GROUP BY')) {
+    if (
+      s.includes("m.type = 'sale'") &&
+      s.includes('units_sold') &&
+      !s.includes('GROUP BY')
+    ) {
       return { rows: [{ units_sold: 55, cogs_cents: 6200 }] };
     }
     if (s.includes("'shrinkage', 'waste', 'damage', 'expired'")) {
@@ -76,19 +80,37 @@ function fakePool(): Pool {
 
 // requireAuth hashes the bearer token before lookup; precompute the
 // hashes for the three test tokens the same way auth.ts does.
-import { hashToken } from '../src/auth';
+import { hashToken } from '../src/legacyAuth';
 const FAKE_SESSIONS = new Map<string, Record<string, unknown>>([
   [
     hashToken('owner-token'),
-    { id: 'u-owner', email: 'owner@example.com', name: 'Owner', role: 'owner', store_id: null },
+    {
+      id: 'u-owner',
+      email: 'owner@example.com',
+      name: 'Owner',
+      role: 'owner',
+      store_id: null,
+    },
   ],
   [
     hashToken('mgr-token'),
-    { id: 'u-mgr', email: 'mgr@example.com', name: 'Mgr', role: 'manager', store_id: STORE_A },
+    {
+      id: 'u-mgr',
+      email: 'mgr@example.com',
+      name: 'Mgr',
+      role: 'manager',
+      store_id: STORE_A,
+    },
   ],
   [
     hashToken('emp-token'),
-    { id: 'u-emp', email: 'emp@example.com', name: 'Emp', role: 'employee', store_id: STORE_A },
+    {
+      id: 'u-emp',
+      email: 'emp@example.com',
+      name: 'Emp',
+      role: 'employee',
+      store_id: STORE_A,
+    },
   ],
 ]);
 
@@ -100,14 +122,22 @@ describe('profit report', () => {
     const res = await fetch(`${base}${path}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
-    return { status: res.status, json: (await res.json()) as Record<string, unknown> };
+    return {
+      status: res.status,
+      json: (await res.json()) as Record<string, unknown>,
+    };
   };
 
   beforeAll(async () => {
     const pool = fakePool();
     const app = express();
     app.use(express.json());
-    app.use('/api/reports', requireAuth(pool), scopeEmployeeToStore(pool), reportsRouter(pool));
+    app.use(
+      '/api/reports',
+      requireAuth(pool),
+      scopeEmployeeToStore(pool),
+      reportsRouter(pool),
+    );
     await new Promise<void>((resolve) => {
       server = app.listen(0, () => resolve());
     });
@@ -148,7 +178,10 @@ describe('profit report', () => {
     expect(json.storeId).toBe(STORE_A);
     expect(seenStoreParams).toContain(STORE_A);
     // Naming another store is refused by the store-scope middleware.
-    const other = await call(`/api/reports/profit?storeId=${STORE_B}`, 'mgr-token');
+    const other = await call(
+      `/api/reports/profit?storeId=${STORE_B}`,
+      'mgr-token',
+    );
     expect(other.status).toBe(403);
   });
 
@@ -157,7 +190,12 @@ describe('profit report', () => {
       (await call('/api/reports/profit?from=12-01-2026', 'owner-token')).status,
     ).toBe(400);
     expect(
-      (await call('/api/reports/profit?from=2026-12-12&to=2026-12-01', 'owner-token')).status,
+      (
+        await call(
+          '/api/reports/profit?from=2026-12-12&to=2026-12-01',
+          'owner-token',
+        )
+      ).status,
     ).toBe(400);
   });
 });

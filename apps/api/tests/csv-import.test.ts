@@ -9,7 +9,11 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import express, { type Express } from 'express';
 import type { Pool } from 'pg';
 import { parseSalesCsv, splitCsv } from '../src/csvImport';
-import { hashToken, requireAuth, scopeEmployeeToStore } from '../src/auth';
+import {
+  hashToken,
+  requireAuth,
+  scopeEmployeeToStore,
+} from '../src/legacyAuth';
 import { importsRouter } from '../src/routes/imports';
 
 const STORE_A = '4be72c43-e888-4845-8fa0-38fd718312cc';
@@ -81,7 +85,8 @@ const importHashes = new Set<string>();
 function fakePool(): Pool {
   const query = async (sql: string, params: unknown[] = []) => {
     const s = sql.replace(/\s+/g, ' ');
-    if (s === 'BEGIN' || s === 'COMMIT' || s === 'ROLLBACK') return { rows: [] };
+    if (s === 'BEGIN' || s === 'COMMIT' || s === 'ROLLBACK')
+      return { rows: [] };
     if (s.includes('FROM sessions s')) {
       const user = SESSIONS.get(params[0] as string);
       return { rows: user ? [user] : [] };
@@ -92,8 +97,20 @@ function fakePool(): Pool {
     if (s.includes('FROM products')) {
       return {
         rows: [
-          { id: 'p-coke', name: 'Coca-Cola 20oz', barcode: COKE, cost_cents: 110, price_cents: 121 },
-          { id: 'p-snickers', name: 'Snickers Bar', barcode: SNICKERS, cost_cents: 95, price_cents: 105 },
+          {
+            id: 'p-coke',
+            name: 'Coca-Cola 20oz',
+            barcode: COKE,
+            cost_cents: 110,
+            price_cents: 121,
+          },
+          {
+            id: 'p-snickers',
+            name: 'Snickers Bar',
+            barcode: SNICKERS,
+            cost_cents: 95,
+            price_cents: 105,
+          },
         ],
       };
     }
@@ -109,7 +126,13 @@ function fakePool(): Pool {
     if (s.includes('FROM sales_imports') && s.includes('file_hash')) {
       return {
         rows: importHashes.has(params[1] as string)
-          ? [{ id: 'imp-1', filename: 'sales.csv', created_at: '2026-12-12T00:00:00Z' }]
+          ? [
+              {
+                id: 'imp-1',
+                filename: 'sales.csv',
+                created_at: '2026-12-12T00:00:00Z',
+              },
+            ]
           : [],
       };
     }
@@ -140,11 +163,23 @@ function fakePool(): Pool {
 const SESSIONS = new Map<string, Record<string, unknown>>([
   [
     hashToken('owner-token'),
-    { id: 'u-owner', email: 'owner@example.com', name: 'Owner', role: 'owner', store_id: null },
+    {
+      id: 'u-owner',
+      email: 'owner@example.com',
+      name: 'Owner',
+      role: 'owner',
+      store_id: null,
+    },
   ],
   [
     hashToken('emp-token'),
-    { id: 'u-emp', email: 'emp@example.com', name: 'Emp', role: 'employee', store_id: STORE_A },
+    {
+      id: 'u-emp',
+      email: 'emp@example.com',
+      name: 'Emp',
+      role: 'employee',
+      store_id: STORE_A,
+    },
   ],
 ]);
 
@@ -169,14 +204,22 @@ describe('sales import flow', () => {
       },
       body: JSON.stringify(body),
     });
-    return { status: res.status, json: (await res.json()) as Record<string, unknown> };
+    return {
+      status: res.status,
+      json: (await res.json()) as Record<string, unknown>,
+    };
   };
 
   beforeAll(async () => {
     const pool = fakePool();
     const app = express();
     app.use(express.json());
-    app.use('/api/imports', requireAuth(pool), scopeEmployeeToStore(pool), importsRouter(pool));
+    app.use(
+      '/api/imports',
+      requireAuth(pool),
+      scopeEmployeeToStore(pool),
+      importsRouter(pool),
+    );
     await new Promise<void>((resolve) => {
       server = app.listen(0, () => resolve());
     });
@@ -194,13 +237,19 @@ describe('sales import flow', () => {
   });
 
   it('preview classifies posted, over on-hand, unmatched and invalid', async () => {
-    const { status, json } = await call('/api/imports/sales/preview', 'owner-token', {
-      storeId: STORE_A,
-      csvText: CSV,
-    });
+    const { status, json } = await call(
+      '/api/imports/sales/preview',
+      'owner-token',
+      {
+        storeId: STORE_A,
+        csvText: CSV,
+      },
+    );
     expect(status).toBe(200);
     const lines = json.lines as { barcode: string; status: string }[];
-    const byBarcode = Object.fromEntries(lines.map((l) => [l.barcode, l.status]));
+    const byBarcode = Object.fromEntries(
+      lines.map((l) => [l.barcode, l.status]),
+    );
     expect(byBarcode[COKE]).toBe('posted');
     expect(byBarcode[SNICKERS]).toBe('insufficient_stock');
     expect(byBarcode['012000000927']).toBe('unmatched');

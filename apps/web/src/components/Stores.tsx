@@ -1,105 +1,122 @@
-import { useEffect, useState } from 'react';
-import { getStores, updateStore, type Store } from '../api';
-
-/** Four-store rollout. Margin % drives the auto price preview: price = cost × (1 + margin). */
-const DEMO_COST = 1.0;
-
-export default function Stores() {
-  const [stores, setStores] = useState<Store[]>([]);
-  const [margins, setMargins] = useState<Record<string, number>>({});
-  const [error, setError] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-
+import { useEffect, useState, FormEvent } from 'react';
+import { request, getStores, Store, updateStore } from '../api';
+export default function Stores({ onChange }: { onChange?: () => void }) {
+  const [rows, setRows] = useState<Store[]>([]),
+    [error, setError] = useState(''),
+    [message, setMessage] = useState(''),
+    [busy, setBusy] = useState(false);
+  const blank = {
+    id: '',
+    code: '',
+    name: '',
+    city: '',
+    state: '',
+    address: '',
+    marginPct: 30,
+  };
+  const [d, setD] = useState(blank);
+  async function load() {
+    setRows(await getStores());
+  }
   useEffect(() => {
-    void (async () => {
-      try {
-        const ss = await getStores();
-        setStores(ss);
-        setMargins(Object.fromEntries(ss.map((s) => [s.id, s.marginPct])));
-      } catch (e) {
-        setError(e instanceof Error ? e.message : 'Failed to load stores.');
-      } finally {
-        setLoading(false);
-      }
-    })();
+    void load().catch((e) => setError(e.message));
   }, []);
-
-  async function handleSave() {
-    setSaving(true);
-    setError(null);
-    setMessage(null);
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
     try {
-      const updated = await Promise.all(
-        stores.map((s) => updateStore(s.id, { marginPct: margins[s.id] ?? s.marginPct })),
-      );
-      setStores(updated);
-      setMessage('Rollout saved — per-store margins updated.');
+      await request(`/api/stores${d.id ? '/' + d.id : ''}`, {
+        method: d.id ? 'PATCH' : 'POST',
+        body: JSON.stringify(d),
+      });
+      if (d.id && rows.find((s) => s.id === d.id)?.marginPct !== d.marginPct)
+        await updateStore(d.id, { marginPct: d.marginPct });
+      setD(blank);
+      await load();
+      onChange?.();
+      setMessage('Store saved. Choose it in the header to manage its stock.');
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Save failed.');
+      setError((e as Error).message);
     } finally {
-      setSaving(false);
+      setBusy(false);
     }
   }
-
-  if (loading) return <p>Loading stores…</p>;
-
   return (
-    <div>
-      <div className="card">
-        <h2>Stores / Multi-store rollout</h2>
-        <p className="muted">
-          Set a margin % per store. The price preview updates automatically:
-          price = cost × (1 + margin). Preview below uses a $1.00 demo cost.
+    <>
+      <h2>Stores</h2>
+      {error && (
+        <p className="error" role="alert">
+          {error}
         </p>
-        {error && <p className="error">{error}</p>}
-        {message && <p>{message}</p>}
-      </div>
-
-      <div className="grid two">
-        {stores.map((s) => {
-          const margin = margins[s.id] ?? s.marginPct;
-          const preview = DEMO_COST * (1 + margin / 100);
-          return (
-            <div key={s.id} className="card">
-              <h3>{s.name}</h3>
-              <p className="muted">
-                {s.address ?? ''} {s.commanderModel ? `· Commander ${s.commanderModel}` : ''}
-              </p>
-              <p>
-                Status: <span className="badge">{s.status}</span>
-              </p>
-              <div className="field">
-                <label htmlFor={`margin-${s.id}`}>Margin %</label>
-                <input
-                  id={`margin-${s.id}`}
-                  type="number"
-                  min={0}
-                  max={200}
-                  step={0.5}
-                  value={margin}
-                  onChange={(e) =>
-                    setMargins((m) => ({ ...m, [s.id]: Number(e.target.value) }))
-                  }
-                />
-              </div>
-              <p>
-                Auto price preview (cost ${DEMO_COST.toFixed(2)}):{' '}
-                <strong>${preview.toFixed(2)}</strong>
-              </p>
-            </div>
-          );
-        })}
-      </div>
-
-      {stores.length === 0 && (
-        <p className="muted">No stores configured yet.</p>
       )}
-
-      <button className="primary" onClick={() => void handleSave()} disabled={saving || stores.length === 0}>
-        {saving ? 'Saving…' : 'Save rollout'}
-      </button>
-    </div>
+      {message && <p role="status">{message}</p>}
+      <div className="grid two">
+        {rows.map((s) => (
+          <div className="card" key={s.id}>
+            <h3>{s.name}</h3>
+            <p>
+              {s.address} {s.city}
+            </p>
+            <p className="muted">Live Verifone connection pending.</p>
+            <button
+              onClick={() =>
+                setD({
+                  ...blank,
+                  id: s.id,
+                  name: s.name,
+                  city: s.city ?? '',
+                  address: s.address ?? '',
+                  state: s.state ?? '',
+                  code: s.code ?? '',
+                  marginPct: s.marginPct,
+                })
+              }
+            >
+              Edit details
+            </button>
+          </div>
+        ))}
+      </div>
+      <form className="card" onSubmit={save}>
+        <h3>{d.id ? 'Edit store' : 'Create store'}</h3>
+        {(['code', 'name', 'city', 'state', 'address'] as const)
+          .filter((k) => !d.id || k !== 'code')
+          .map((k) => (
+            <label key={k}>
+              {k[0].toUpperCase() + k.slice(1)}
+              <input
+                required={k === 'name' || k === 'code'}
+                value={d[k]}
+                onChange={(e) => setD({ ...d, [k]: e.target.value })}
+              />
+            </label>
+          ))}
+        {d.id && (
+          <label>
+            Price markup over cost (%)
+            <input
+              type="number"
+              min={0}
+              max={500}
+              step="0.01"
+              value={d.marginPct}
+              onChange={(e) =>
+                setD({ ...d, marginPct: Number(e.target.value) })
+              }
+            />
+            <span className="muted">
+              Changing this markup reprices stocked products at this store.
+            </span>
+          </label>
+        )}
+        <button className="primary" disabled={busy}>
+          Save store
+        </button>
+        <button type="button" onClick={() => setD(blank)}>
+          New store
+        </button>
+      </form>
+    </>
   );
 }

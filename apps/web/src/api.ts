@@ -31,11 +31,13 @@
  */
 
 export const API_BASE_URL: string =
-  import.meta.env.VITE_API_URL ?? 'http://localhost:4000';
+  import.meta.env.VITE_API_URL ??
+  `${window.location.protocol}//${window.location.hostname}:4000`;
 
 /* ------------------------------------------------------------------ types */
 
 export interface Product {
+  supplierId?: string | null;
   id: string;
   sku: string;
   name: string;
@@ -53,6 +55,8 @@ export interface Product {
 }
 
 export interface Store {
+  code?: string;
+  state?: string;
   id: string;
   name: string;
   address?: string;
@@ -64,7 +68,12 @@ export interface Store {
   status: 'live' | 'pilot' | 'rollout' | 'planned';
 }
 
-export type MovementType = 'sale' | 'receive' | 'adjustment' | 'count' | 'return';
+export type MovementType =
+  | 'sale'
+  | 'receive'
+  | 'adjustment'
+  | 'count'
+  | 'return';
 
 export interface Movement {
   id: string;
@@ -129,7 +138,6 @@ export interface InvoiceDraft {
   lines: InvoiceLine[];
   createdAt: string;
   reconciliation?: Reconciliation;
-  /** Accuracy warnings to review before confirming (v0.4.0). */
   warnings?: string[];
   /** Which reader produced the draft: 'openai' | 'vision' | 'phone'. */
   reader?: string;
@@ -154,6 +162,10 @@ export interface SaleResult {
 /* ------------------------------------------------------- backend row types */
 
 interface ProductRow {
+  reorder_point?: number;
+  location?: string;
+  supplier?: string;
+  supplier_id?: string | null;
   id: string;
   barcode: string;
   name: string;
@@ -199,44 +211,31 @@ interface CommanderPriceBookRow {
 
 /* -------------------------------------------------------------- plumbing */
 
-/* Login session token (v0.3.0). Stored in localStorage; sent as a
-   Bearer token on every API call. A 401 from any call clears it and
-   notifies the app shell, which returns to the login screen. */
-const TOKEN_KEY = 'vsr_token';
-let unauthorizedHandler: (() => void) | null = null;
-
-export function getToken(): string | null {
-  try {
-    return localStorage.getItem(TOKEN_KEY);
-  } catch {
-    return null;
-  }
+let selectedStoreId = '';
+let csrfToken = '';
+export function selectStore(id: string) {
+  selectedStoreId = id;
 }
-
-export function setToken(token: string | null): void {
-  try {
-    if (token) localStorage.setItem(TOKEN_KEY, token);
-    else localStorage.removeItem(TOKEN_KEY);
-  } catch {
-    // Private-mode storage failure: the session just won't persist.
-  }
+export function activeStore() {
+  return selectedStoreId;
 }
-
-export function onUnauthorized(handler: () => void): void {
-  unauthorizedHandler = handler;
+export function setCsrf(token: string) {
+  csrfToken = token;
 }
-
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const token = getToken();
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE_URL}${path}`, {
+    ...init,
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(selectedStoreId ? { 'X-Store-ID': selectedStoreId } : {}),
+      ...(csrfToken ? { 'X-CSRF-Token': csrfToken } : {}),
       ...(init?.headers ?? {}),
     },
-    ...init,
   });
   if (!res.ok) {
+    if (res.status === 401 && !path.includes('/auth/login'))
+      window.dispatchEvent(new Event('session-expired'));
     let detail = res.statusText;
     try {
       const body = (await res.json()) as { message?: string; error?: string };
@@ -244,17 +243,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // Keep the HTTP status text when the body is not JSON.
     }
-    if (res.status === 401 && token) {
-      setToken(null);
-      unauthorizedHandler?.();
-    }
-    throw new Error(detail);
+    throw new Error(`API ${res.status}: ${detail}`);
   }
   return (await res.json()) as T;
 }
 
 const centsToDollars = (cents: number | null | undefined): number =>
-  Math.round(((cents ?? 0) as number)) / 100;
+  Math.round((cents ?? 0) as number) / 100;
 
 function mapProduct(row: ProductRow, storeId: string): Product {
   return {
@@ -264,11 +259,12 @@ function mapProduct(row: ProductRow, storeId: string): Product {
     barcode: row.barcode,
     onHand: row.on_hand ?? 0,
     par: row.par_qty ?? 0,
-    reorderPoint: 0, // not a backend column yet; see header note
+    reorderPoint: row.reorder_point ?? 0,
     cost: centsToDollars(row.cost_cents),
     price: centsToDollars(row.price_cents),
-    location: '',
-    supplier: '',
+    location: row.location ?? '',
+    supplier: row.supplier ?? '',
+    supplierId: row.supplier_id ?? null,
     storeId,
     needsSetup: (row.cost_cents ?? 0) === 0,
   };
@@ -276,6 +272,8 @@ function mapProduct(row: ProductRow, storeId: string): Product {
 
 function mapStore(row: StoreRow): Store {
   return {
+    code: row.code,
+    state: row.state ?? undefined,
     id: row.id,
     name: row.name,
     address: row.address ?? undefined,
@@ -317,8 +315,10 @@ function mapMovement(
 
 async function defaultStoreId(provided?: string): Promise<string> {
   if (provided) return provided;
+  if (selectedStoreId) return selectedStoreId;
   const stores = await getStores();
-  if (stores.length === 0) throw new Error('No stores configured — run the seed first.');
+  if (stores.length === 0)
+    throw new Error('No stores configured — run the seed first.');
   return stores[0].id;
 }
 
@@ -329,7 +329,8 @@ async function resolveProduct(
   const sid = await defaultStoreId(storeId);
   const products = await getProducts(sid);
   const product = products.find((p) => p.barcode === barcode);
-  if (!product) throw new Error(`No product with barcode ${barcode} in the catalog.`);
+  if (!product)
+    throw new Error(`No product with barcode ${barcode} in the catalog.`);
   return { product, storeId: sid };
 }
 
@@ -343,7 +344,9 @@ async function resolveProduct(
  */
 export async function getProducts(storeId?: string): Promise<Product[]> {
   const sid = await defaultStoreId(storeId);
-  const rows = await request<ProductRow[]>(`/api/products?storeId=${encodeURIComponent(sid)}`);
+  const rows = await request<ProductRow[]>(
+    `/api/products?storeId=${encodeURIComponent(sid)}`,
+  );
   return rows.map((r) => mapProduct(r, sid));
 }
 
@@ -364,19 +367,23 @@ export async function createProduct(input: {
   par?: number;
   storeId?: string;
 }): Promise<Product> {
-  const row = await request<ProductRow & { store_id?: string }>('/api/products', {
-    method: 'POST',
-    body: JSON.stringify({
-      barcode: input.barcode,
-      name: input.name,
-      category: input.category,
-      costCents: Math.round(input.cost * 100),
-      priceCents: input.price !== undefined ? Math.round(input.price * 100) : undefined,
-      marginPct: input.marginPct,
-      parQty: input.par ?? 0,
-      storeId: input.storeId,
-    }),
-  });
+  const row = await request<ProductRow & { store_id?: string }>(
+    '/api/products',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        barcode: input.barcode,
+        name: input.name,
+        category: input.category,
+        costCents: Math.round(input.cost * 100),
+        priceCents:
+          input.price !== undefined ? Math.round(input.price * 100) : undefined,
+        marginPct: input.marginPct,
+        parQty: input.par ?? 0,
+        storeId: input.storeId || selectedStoreId,
+      }),
+    },
+  );
   return mapProduct(row, input.storeId ?? '');
 }
 
@@ -388,7 +395,9 @@ export async function getProductByBarcode(
   return product;
 }
 
-export async function getOverviewTotals(storeId?: string): Promise<OverviewTotals> {
+export async function getOverviewTotals(
+  storeId?: string,
+): Promise<OverviewTotals> {
   const q = storeId ? `?storeId=${encodeURIComponent(storeId)}` : '';
   const s = await request<{
     total_units: number;
@@ -409,10 +418,13 @@ export async function getOverviewTotals(storeId?: string): Promise<OverviewTotal
 /** Restock every product to its par level. Returns the refreshed product list. */
 export async function restockAllToPar(storeId?: string): Promise<Product[]> {
   const sid = await defaultStoreId(storeId);
-  const res = await request<{ products: ProductRow[] }>('/api/products/restock-all', {
-    method: 'POST',
-    body: JSON.stringify({ storeId: sid }),
-  });
+  const res = await request<{ products: ProductRow[] }>(
+    '/api/products/restock-all',
+    {
+      method: 'POST',
+      body: JSON.stringify({ storeId: sid }),
+    },
+  );
   return res.products.map((r) => mapProduct(r, sid));
 }
 
@@ -425,23 +437,30 @@ export async function postSale(input: {
   /** Optional note, e.g. the deal that discounted this sale. */
   note?: string;
 }): Promise<SaleResult> {
-  const { product, storeId } = await resolveProduct(input.barcode, input.storeId);
-  const res = await request<{ movement: MovementRow; onHand: number }>('/api/movements', {
-    method: 'POST',
-    body: JSON.stringify({
-      storeId,
-      productId: product.id,
-      type: 'sale',
-      qty: input.qty,
-      costCents: Math.round(product.cost * 100),
-      note: input.note ?? 'Sale — Scan / POS Terminal',
-    }),
-  });
-  const productsById = new Map([[product.id, { ...product, cost_cents: Math.round(product.cost * 100), price_cents: Math.round(product.price * 100) } as ProductRow]]);
+  const { product, storeId } = await resolveProduct(
+    input.barcode,
+    input.storeId,
+  );
+  const result = await simulateSale(
+    [{ productId: product.id, qty: input.qty }],
+    crypto.randomUUID(),
+  );
+  const refreshed = await getProductByBarcode(input.barcode, storeId);
   return {
-    movement: mapMovement(res.movement, productsById),
-    product: { ...product, onHand: res.onHand },
-    transactionTotal: input.qty * product.price,
+    product: refreshed,
+    transactionTotal: result.totalCents / 100,
+    movement: {
+      id: '',
+      type: 'sale',
+      barcode: product.barcode,
+      productName: product.name,
+      qty: input.qty,
+      delta: -input.qty,
+      cost: product.cost,
+      price: product.price,
+      storeId,
+      createdAt: new Date().toISOString(),
+    },
   };
 }
 
@@ -454,20 +473,37 @@ export async function postReceive(input: {
   supplier?: string;
   storeId?: string;
 }): Promise<Movement> {
-  const { product, storeId } = await resolveProduct(input.barcode, input.storeId);
-  const res = await request<{ movement: MovementRow; onHand: number }>('/api/movements', {
-    method: 'POST',
-    body: JSON.stringify({
-      storeId,
-      productId: product.id,
-      type: 'receive',
-      qty: input.qty,
-      costCents:
-        input.cost !== undefined ? Math.round(input.cost * 100) : Math.round(product.cost * 100),
-      note: input.supplier ? `Receive — ${input.supplier}` : 'Receive',
-    }),
-  });
-  const productsById = new Map([[product.id, { ...product, cost_cents: Math.round(product.cost * 100), price_cents: Math.round(product.price * 100) } as ProductRow]]);
+  const { product, storeId } = await resolveProduct(
+    input.barcode,
+    input.storeId,
+  );
+  const res = await request<{ movement: MovementRow; onHand: number }>(
+    '/api/movements',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        storeId,
+        productId: product.id,
+        type: 'receive',
+        qty: input.qty,
+        costCents:
+          input.cost !== undefined
+            ? Math.round(input.cost * 100)
+            : Math.round(product.cost * 100),
+        note: input.supplier ? `Receive — ${input.supplier}` : 'Receive',
+      }),
+    },
+  );
+  const productsById = new Map([
+    [
+      product.id,
+      {
+        ...product,
+        cost_cents: Math.round(product.cost * 100),
+        price_cents: Math.round(product.price * 100),
+      } as ProductRow,
+    ],
+  ]);
   return mapMovement(res.movement, productsById);
 }
 
@@ -579,7 +615,8 @@ function fileToBase64(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result ?? ''));
-    reader.onerror = () => reject(new Error('Could not read the invoice file.'));
+    reader.onerror = () =>
+      reject(new Error('Could not read the invoice file.'));
     reader.readAsDataURL(file);
   });
 }
@@ -614,7 +651,12 @@ export async function scanInvoice(
 export async function createManualInvoice(
   supplier: string,
   invoiceNumber: string,
-  lines: { name: string; barcode?: string; qty: number; unitCostCents: number }[],
+  lines: {
+    name: string;
+    barcode?: string;
+    qty: number;
+    unitCostCents: number;
+  }[],
   storeId?: string,
 ): Promise<InvoiceDraft> {
   const sid = await defaultStoreId(storeId);
@@ -639,7 +681,9 @@ export async function scanInvoiceText(
 }
 
 /** A ready-made sample invoice, for demoing the review flow without a photo. */
-export async function getSampleInvoice(storeId?: string): Promise<InvoiceDraft> {
+export async function getSampleInvoice(
+  storeId?: string,
+): Promise<InvoiceDraft> {
   const q = storeId ? `?storeId=${encodeURIComponent(storeId)}` : '';
   const row = await request<InvoiceDraftRow>(`/api/invoices/sample${q}`);
   return mapInvoiceDraft(row);
@@ -650,13 +694,17 @@ export async function updateInvoiceLine(
   draftId: string,
   line: InvoiceLine,
 ): Promise<void> {
-  await request(`/api/invoices/${encodeURIComponent(draftId)}/lines/${encodeURIComponent(line.id)}`, {
-    method: 'PATCH',
-    body: JSON.stringify({
-      qty: Math.max(1, Math.round(line.qty)),
-      unitCostCents: Math.max(0, Math.round(line.cost * 100)),
-    }),
-  });
+  await request(
+    `/api/invoices/${encodeURIComponent(draftId)}/lines/${encodeURIComponent(line.id)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({
+        productId: line.matchedProductId || undefined,
+        qty: line.qty,
+        unitCostCents: Math.round(line.cost * 100),
+      }),
+    },
+  );
 }
 
 /** Post only the lines the user confirmed. Unconfirmed lines are dropped. */
@@ -665,7 +713,8 @@ export async function postInvoiceDraft(
   lines: InvoiceLine[],
 ): Promise<Movement[]> {
   const confirmed = lines.filter((l) => l.confirmed);
-  if (confirmed.length === 0) throw new Error('Confirm at least one line before posting.');
+  if (confirmed.length === 0)
+    throw new Error('Confirm at least one line before posting.');
   // Push any qty/cost edits the user made in the draft table first:
   // the backend posts the stored line values, so edits sent only with the
   // confirm call used to be silently ignored. Re-saving an unchanged
@@ -673,21 +722,31 @@ export async function postInvoiceDraft(
   for (const line of confirmed) {
     await updateInvoiceLine(draftId, line);
   }
-  const res = await request<{ movements: MovementRow[] }>(
-    `/api/invoices/${encodeURIComponent(draftId)}/confirm`,
-    {
-      method: 'POST',
-      body: JSON.stringify({ lineIds: confirmed.map((l) => l.id) }),
-    },
-  );
-  const products = await getCatalog();
-  const byId = new Map(
-    products.map((p) => [
-      p.id,
-      { ...p, cost_cents: Math.round(p.cost * 100), price_cents: Math.round(p.price * 100) } as ProductRow,
-    ]),
-  );
-  return res.movements.map((m) => mapMovement(m, byId));
+  const res = await request<{
+    movements: {
+      storeId: string;
+      productId: string;
+      qty: number;
+      costCents: number;
+      note: string;
+    }[];
+  }>(`/api/invoices/${encodeURIComponent(draftId)}/confirm`, {
+    method: 'POST',
+    body: JSON.stringify({ lineIds: confirmed.map((l) => l.id) }),
+  });
+  return res.movements.map((m, i) => ({
+    id: draftId + ':' + i,
+    type: 'receive',
+    barcode: confirmed[i]?.barcode ?? '',
+    productName: confirmed[i]?.description ?? '',
+    qty: m.qty,
+    delta: m.qty,
+    cost: m.costCents / 100,
+    price: 0,
+    storeId: m.storeId,
+    reason: m.note,
+    createdAt: new Date().toISOString(),
+  }));
 }
 
 /* ----------------------------------------------------------------- stores */
@@ -740,7 +799,11 @@ export async function getMovements(storeId?: string): Promise<Movement[]> {
   const byId = new Map(
     products.map((p) => [
       p.id,
-      { ...p, cost_cents: Math.round(p.cost * 100), price_cents: Math.round(p.price * 100) } as ProductRow,
+      {
+        ...p,
+        cost_cents: Math.round(p.cost * 100),
+        price_cents: Math.round(p.price * 100),
+      } as ProductRow,
     ]),
   );
   return rows.map((r) => mapMovement(r, byId));
@@ -753,7 +816,10 @@ export async function postCycleCount(input: {
   countedQty: number;
   storeId?: string;
 }): Promise<Movement> {
-  const { product, storeId } = await resolveProduct(input.barcode, input.storeId);
+  const { product, storeId } = await resolveProduct(
+    input.barcode,
+    input.storeId,
+  );
   const res = await request<{
     cycleCount: { id: string };
     variance: number;
@@ -761,9 +827,22 @@ export async function postCycleCount(input: {
     onHand: number;
   }>('/api/movements/cycle-counts', {
     method: 'POST',
-    body: JSON.stringify({ storeId, productId: product.id, countedQty: input.countedQty }),
+    body: JSON.stringify({
+      storeId,
+      productId: product.id,
+      countedQty: input.countedQty,
+    }),
   });
-  const byId = new Map([[product.id, { ...product, cost_cents: Math.round(product.cost * 100), price_cents: Math.round(product.price * 100) } as ProductRow]]);
+  const byId = new Map([
+    [
+      product.id,
+      {
+        ...product,
+        cost_cents: Math.round(product.cost * 100),
+        price_cents: Math.round(product.price * 100),
+      } as ProductRow,
+    ],
+  ]);
   if (res.movement) return mapMovement(res.movement, byId);
   // No variance: no ledger movement was posted. Return a zero-qty count record.
   return {
@@ -810,7 +889,9 @@ export interface PricedLine {
 
 export async function getPromotions(storeId?: string): Promise<Promotion[]> {
   const sid = await defaultStoreId(storeId);
-  return request<Promotion[]>(`/api/promotions?storeId=${encodeURIComponent(sid)}`);
+  return request<Promotion[]>(
+    `/api/promotions?storeId=${encodeURIComponent(sid)}`,
+  );
 }
 
 export async function createPromotion(input: {
@@ -839,7 +920,10 @@ export async function createPromotion(input: {
   });
 }
 
-export async function togglePromotion(id: string, active: boolean): Promise<Promotion> {
+export async function togglePromotion(
+  id: string,
+  active: boolean,
+): Promise<Promotion> {
   return request<Promotion>(`/api/promotions/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     body: JSON.stringify({ active }),
@@ -862,7 +946,15 @@ export async function quotePrices(
 export async function pushPriceBook(
   items: { productId: string; priceCents: number }[],
   storeId?: string,
-): Promise<{ pushedCount: number; items: { productId: string; name: string; barcode: string; priceCents: number }[] }> {
+): Promise<{
+  pushedCount: number;
+  items: {
+    productId: string;
+    name: string;
+    barcode: string;
+    priceCents: number;
+  }[];
+}> {
   const sid = await defaultStoreId(storeId);
   return request('/api/commander/price-book/push', {
     method: 'POST',
@@ -884,7 +976,9 @@ export interface FuelTank {
 
 export async function getFuelTanks(storeId?: string): Promise<FuelTank[]> {
   const sid = await defaultStoreId(storeId);
-  return request<FuelTank[]>(`/api/fuel/tanks?storeId=${encodeURIComponent(sid)}`);
+  return request<FuelTank[]>(
+    `/api/fuel/tanks?storeId=${encodeURIComponent(sid)}`,
+  );
 }
 
 export async function createFuelTank(input: {
@@ -930,10 +1024,18 @@ export async function recordFuelDelivery(input: {
 export async function recordFuelReading(input: {
   tankId: string;
   gallons: number;
-}): Promise<{ reading: unknown; bookLevelGallons: number; varianceGallons: number }> {
+}): Promise<{
+  reading: unknown;
+  bookLevelGallons: number;
+  varianceGallons: number;
+}> {
   return request('/api/fuel/readings', {
     method: 'POST',
-    body: JSON.stringify({ tankId: input.tankId, gallons: input.gallons, source: 'gauge' }),
+    body: JSON.stringify({
+      tankId: input.tankId,
+      gallons: input.gallons,
+      source: 'gauge',
+    }),
   });
 }
 
@@ -979,9 +1081,13 @@ export async function createLotteryGame(input: {
   });
 }
 
-export async function getLotteryPacks(storeId?: string): Promise<LotteryPack[]> {
+export async function getLotteryPacks(
+  storeId?: string,
+): Promise<LotteryPack[]> {
   const sid = await defaultStoreId(storeId);
-  return request<LotteryPack[]>(`/api/lottery/packs?storeId=${encodeURIComponent(sid)}`);
+  return request<LotteryPack[]>(
+    `/api/lottery/packs?storeId=${encodeURIComponent(sid)}`,
+  );
 }
 
 export async function activateLotteryPack(input: {
@@ -992,7 +1098,11 @@ export async function activateLotteryPack(input: {
   const sid = await defaultStoreId(input.storeId);
   return request<LotteryPack>('/api/lottery/packs', {
     method: 'POST',
-    body: JSON.stringify({ storeId: sid, gameId: input.gameId, packNumber: input.packNumber }),
+    body: JSON.stringify({
+      storeId: sid,
+      gameId: input.gameId,
+      packNumber: input.packNumber,
+    }),
   });
 }
 
@@ -1026,6 +1136,7 @@ export interface Supplier {
 }
 
 export interface PurchaseOrder {
+  delivery_status?: string;
   id: string;
   store_id: string;
   supplier_id: string;
@@ -1034,7 +1145,13 @@ export interface PurchaseOrder {
   total_cost_cents: number;
   line_count: number;
   created_at: string;
-  lines?: { product_id: string; product_name: string; barcode: string; qty: number; unit_cost_cents: number }[];
+  lines?: {
+    product_id: string;
+    product_name: string;
+    barcode: string;
+    qty: number;
+    unit_cost_cents: number;
+  }[];
 }
 
 export async function getSuppliers(): Promise<Supplier[]> {
@@ -1053,9 +1170,13 @@ export async function createSupplier(input: {
   });
 }
 
-export async function getPurchaseOrders(storeId?: string): Promise<PurchaseOrder[]> {
+export async function getPurchaseOrders(
+  storeId?: string,
+): Promise<PurchaseOrder[]> {
   const sid = await defaultStoreId(storeId);
-  return request<PurchaseOrder[]>(`/api/ordering/purchase-orders?storeId=${encodeURIComponent(sid)}`);
+  return request<PurchaseOrder[]>(
+    `/api/ordering/purchase-orders?storeId=${encodeURIComponent(sid)}`,
+  );
 }
 
 export async function createPurchaseOrder(input: {
@@ -1066,34 +1187,48 @@ export async function createPurchaseOrder(input: {
   const sid = await defaultStoreId(input.storeId);
   return request<PurchaseOrder>('/api/ordering/purchase-orders', {
     method: 'POST',
-    body: JSON.stringify({ storeId: sid, supplierId: input.supplierId, lines: input.lines }),
+    body: JSON.stringify({
+      storeId: sid,
+      supplierId: input.supplierId,
+      lines: input.lines,
+    }),
   });
 }
 
 export async function sendPurchaseOrder(id: string): Promise<PurchaseOrder> {
-  return request<PurchaseOrder>(`/api/ordering/purchase-orders/${encodeURIComponent(id)}/send`, {
-    method: 'POST',
-    body: JSON.stringify({}),
-  });
+  return request<PurchaseOrder>(
+    `/api/ordering/purchase-orders/${encodeURIComponent(id)}/send`,
+    {
+      method: 'POST',
+      body: JSON.stringify({}),
+    },
+  );
 }
 
-export async function receivePurchaseOrder(id: string): Promise<{ receivedLines: number }> {
-  return request(`/api/ordering/purchase-orders/${encodeURIComponent(id)}/receive`, {
-    method: 'POST',
-    body: JSON.stringify({}),
-  });
+export async function receivePurchaseOrder(
+  id: string,
+): Promise<{ receivedLines: number }> {
+  return request(
+    `/api/ordering/purchase-orders/${encodeURIComponent(id)}/receive`,
+    {
+      method: 'POST',
+      body: JSON.stringify({}),
+    },
+  );
 }
 
-export async function getOrderSuggestions(storeId?: string): Promise<{
-  product_id: string;
-  barcode: string;
-  name: string;
-  cost_cents: number;
-  par_qty: number;
-  reorder_point: number;
-  on_hand: number;
-  suggested_qty: number;
-}[]> {
+export async function getOrderSuggestions(storeId?: string): Promise<
+  {
+    product_id: string;
+    barcode: string;
+    name: string;
+    cost_cents: number;
+    par_qty: number;
+    reorder_point: number;
+    on_hand: number;
+    suggested_qty: number;
+  }[]
+> {
   const sid = await defaultStoreId(storeId);
   return request(`/api/ordering/suggest?storeId=${encodeURIComponent(sid)}`);
 }
@@ -1114,7 +1249,9 @@ export interface DailyClose {
 
 export async function getDailyCloses(storeId?: string): Promise<DailyClose[]> {
   const sid = await defaultStoreId(storeId);
-  return request<DailyClose[]>(`/api/daily-closes?storeId=${encodeURIComponent(sid)}`);
+  return request<DailyClose[]>(
+    `/api/daily-closes?storeId=${encodeURIComponent(sid)}`,
+  );
 }
 
 export async function createDailyClose(input: {
@@ -1162,9 +1299,13 @@ export async function getBillingPlans(): Promise<BillingPlan[]> {
   return request<BillingPlan[]>('/api/billing/plans');
 }
 
-export async function getSubscription(storeId?: string): Promise<Subscription | null> {
+export async function getSubscription(
+  storeId?: string,
+): Promise<Subscription | null> {
   const sid = await defaultStoreId(storeId);
-  return request<Subscription | null>(`/api/billing/${encodeURIComponent(sid)}`);
+  return request<Subscription | null>(
+    `/api/billing/${encodeURIComponent(sid)}`,
+  );
 }
 
 export async function subscribe(input: {
@@ -1175,113 +1316,43 @@ export async function subscribe(input: {
   const sid = await defaultStoreId(input.storeId);
   return request('/api/billing/subscribe', {
     method: 'POST',
-    body: JSON.stringify({ storeId: sid, plan: input.plan, priceCents: input.priceCents }),
+    body: JSON.stringify({
+      storeId: sid,
+      plan: input.plan,
+      priceCents: input.priceCents,
+    }),
   });
 }
 
-/* ------------------------------------------------- login + roles (v0.3.0) */
-
-export type Role = 'owner' | 'manager' | 'employee';
-
-export interface AuthUser {
-  id: string;
-  email: string;
-  name: string;
-  role: Role;
-  /** Employee's store; null for an owner (every store). */
-  storeId: string | null;
-  active?: boolean;
-}
-
-export interface ManagedUser extends AuthUser {
-  storeName: string | null;
-  createdAt: string;
-  lastLoginAt: string | null;
-}
-
-/** True when no account exists yet and the owner setup screen should show. */
-export async function getAuthStatus(): Promise<{ needsSetup: boolean }> {
-  return request('/api/auth/status');
-}
-
-/** One-time first-run owner creation. Stores the session token. */
-export async function setupOwner(input: {
-  name: string;
-  email: string;
-  password: string;
-}): Promise<AuthUser> {
-  const res = await request<{ token: string; user: AuthUser }>('/api/auth/setup', {
+export async function simulateSale(
+  lines: { productId: string; qty: number }[],
+  transactionId: string,
+) {
+  return request<{
+    totalCents: number;
+    discountCents?: number;
+    duplicate: boolean;
+  }>('/api/sales/simulate', {
     method: 'POST',
-    body: JSON.stringify(input),
-  });
-  setToken(res.token);
-  return res.user;
-}
-
-export async function login(email: string, password: string): Promise<AuthUser> {
-  const res = await request<{ token: string; user: AuthUser }>('/api/auth/login', {
-    method: 'POST',
-    body: JSON.stringify({ email, password }),
-  });
-  setToken(res.token);
-  return res.user;
-}
-
-export async function logout(): Promise<void> {
-  try {
-    await request('/api/auth/logout', { method: 'POST', body: JSON.stringify({}) });
-  } finally {
-    setToken(null);
-  }
-}
-
-/** The signed-in user, or null when the stored token is missing/dead. */
-export async function getMe(): Promise<AuthUser | null> {
-  if (!getToken()) return null;
-  try {
-    const res = await request<{ user: AuthUser }>('/api/auth/me');
-    return res.user;
-  } catch {
-    return null;
-  }
-}
-
-/* Owner-only user admin. */
-
-export async function listUsers(): Promise<ManagedUser[]> {
-  return request<ManagedUser[]>('/api/auth/users');
-}
-
-export async function createUser(input: {
-  name: string;
-  email: string;
-  password: string;
-  role: Role;
-  storeId?: string;
-}): Promise<AuthUser> {
-  return request<AuthUser>('/api/auth/users', {
-    method: 'POST',
-    body: JSON.stringify(input),
+    body: JSON.stringify({
+      storeId: await defaultStoreId(),
+      transactionId,
+      lines,
+    }),
   });
 }
-
-export async function updateUser(
-  id: string,
-  patch: {
-    name?: string;
-    role?: Role;
-    storeId?: string | null;
-    active?: boolean;
-    /** Owner password reset: new password, signs the person out. */
-    password?: string;
-  },
-): Promise<AuthUser> {
-  return request<AuthUser>(`/api/auth/users/${encodeURIComponent(id)}`, {
-    method: 'PATCH',
-    body: JSON.stringify(patch),
-  });
+export function saveText(
+  filename: string,
+  content: string,
+  type = 'text/plain',
+) {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-
 
 export interface AuditEntry {
   id: string;
@@ -1419,7 +1490,9 @@ export async function confirmSalesImport(input: {
   });
 }
 
-export async function listSalesImports(storeId?: string): Promise<SalesImport[]> {
+export async function listSalesImports(
+  storeId?: string,
+): Promise<SalesImport[]> {
   const q = storeId ? `?storeId=${encodeURIComponent(storeId)}` : '';
   return request<SalesImport[]>(`/api/imports/sales${q}`);
 }

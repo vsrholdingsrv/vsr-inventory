@@ -4,7 +4,7 @@ import {
   getStores,
   listSalesImports,
   previewSalesImport,
-  type AuthUser,
+  activeStore,
   type ColumnMapping,
   type ImportPreview,
   type SalesImport,
@@ -22,7 +22,11 @@ const STATUS_LABEL: Record<string, string> = {
   invalid: 'Unreadable row',
 };
 
-const MAPPING_FIELDS: { key: keyof ColumnMapping; label: string; required: boolean }[] = [
+const MAPPING_FIELDS: {
+  key: keyof ColumnMapping;
+  label: string;
+  required: boolean;
+}[] = [
   { key: 'barcode', label: 'UPC / barcode column', required: true },
   { key: 'qty', label: 'Quantity sold column', required: true },
   { key: 'unitPrice', label: 'Unit price column', required: false },
@@ -36,7 +40,7 @@ const MAPPING_FIELDS: { key: keyof ColumnMapping; label: string; required: boole
  * Blocked lines (unknown UPC, over on-hand) never post and are listed
  * with the reason; the same file can never be imported twice.
  */
-export default function Imports({ user }: { user: AuthUser }) {
+export default function Imports() {
   const [stores, setStores] = useState<Store[]>([]);
   const [storeId, setStoreId] = useState('');
   const [filename, setFilename] = useState('');
@@ -52,10 +56,10 @@ export default function Imports({ user }: { user: AuthUser }) {
     getStores()
       .then((s) => {
         setStores(s);
-        if (s.length > 0) setStoreId(user.storeId ?? s[0].id);
+        if (s.length > 0) setStoreId(activeStore() || s[0].id);
       })
       .catch(() => undefined);
-  }, [user.storeId]);
+  }, []);
 
   useEffect(() => {
     listSalesImports(storeId || undefined)
@@ -68,7 +72,11 @@ export default function Imports({ user }: { user: AuthUser }) {
     setBusy(true);
     setError('');
     try {
-      const p = await previewSalesImport({ storeId, csvText: text, mapping: map });
+      const p = await previewSalesImport({
+        storeId,
+        csvText: text,
+        mapping: map,
+      });
       setPreview(p);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Preview failed');
@@ -130,11 +138,14 @@ export default function Imports({ user }: { user: AuthUser }) {
       <div className="card">
         <h2 style={{ marginTop: 0 }}>Import sales from CSV</h2>
         <p className="muted">
-          Until live Commander sync is certified, export the sales report
-          from the register back office and upload it here. You review a
-          preview first — nothing posts until you confirm, blocked lines
-          are listed with reasons, and the same file can never be
-          imported twice for a store.
+          Until live Commander sync is certified, export the sales report from
+          the register back office and upload it here. You review a preview
+          first — nothing posts until you confirm, blocked lines are listed with
+          reasons, and the same file can never be imported twice for a store.
+          Use non-overlapping reports only. This format has no transaction IDs;
+          overlapping files or uploading the same sales through Sales imports
+          will double-count sales. Reports without prices estimate revenue at
+          current shelf price and use the import date.
         </p>
         <div className="grid two">
           <div className="field">
@@ -146,7 +157,7 @@ export default function Imports({ user }: { user: AuthUser }) {
                 setStoreId(e.target.value);
                 setPreview(null);
               }}
-              disabled={user.role === 'manager'}
+              disabled
             >
               {stores.map((s) => (
                 <option key={s.id} value={s.id}>

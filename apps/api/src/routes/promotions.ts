@@ -74,7 +74,11 @@ export function promotionsRouter(pool: Pool): Router {
     try {
       const body = createSchema.parse(req.body);
       if (body.type === 'multibuy' && body.payCents === undefined) {
-        res.status(400).json({ error: 'multibuy needs payCents (the price for buyQty units)' });
+        res
+          .status(400)
+          .json({
+            error: 'multibuy needs payCents (the price for buyQty units)',
+          });
         return;
       }
       if (body.type === 'bogo' && body.freeQty === 0) {
@@ -106,7 +110,9 @@ export function promotionsRouter(pool: Pool): Router {
       res.status(201).json(rowToPromotion(rows[0]));
     } catch (err) {
       if (err instanceof z.ZodError) {
-        res.status(400).json({ error: 'Invalid promotion', details: err.issues });
+        res
+          .status(400)
+          .json({ error: 'Invalid promotion', details: err.issues });
         return;
       }
       if (isPgForeignKeyViolation(err)) {
@@ -118,84 +124,95 @@ export function promotionsRouter(pool: Pool): Router {
   });
 
   // PATCH /api/promotions/:id — turn a deal on or off (or change its dates).
-  router.patch('/:id', requireRowStore(pool, 'promotions', { param: 'id' }), async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const patch = z
-        .object({
-          active: z.boolean().optional(),
-          startsAt: z.string().nullable().optional(),
-          endsAt: z.string().nullable().optional(),
-        })
-        .parse(req.body);
-      const sets: string[] = [];
-      const params: unknown[] = [];
-      if (patch.active !== undefined) {
-        params.push(patch.active);
-        sets.push(`active = $${params.length}`);
+  router.patch(
+    '/:id',
+    requireRowStore(pool, 'promotions', { param: 'id' }),
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const patch = z
+          .object({
+            active: z.boolean().optional(),
+            startsAt: z.string().nullable().optional(),
+            endsAt: z.string().nullable().optional(),
+          })
+          .parse(req.body);
+        const sets: string[] = [];
+        const params: unknown[] = [];
+        if (patch.active !== undefined) {
+          params.push(patch.active);
+          sets.push(`active = $${params.length}`);
+        }
+        if (patch.startsAt !== undefined) {
+          params.push(patch.startsAt);
+          sets.push(`starts_at = $${params.length}`);
+        }
+        if (patch.endsAt !== undefined) {
+          params.push(patch.endsAt);
+          sets.push(`ends_at = $${params.length}`);
+        }
+        if (sets.length === 0) {
+          res.status(400).json({ error: 'Nothing to update' });
+          return;
+        }
+        params.push(req.params.id);
+        const { rows } = await pool.query(
+          `UPDATE promotions SET ${sets.join(', ')} WHERE id = $${params.length}::uuid RETURNING *`,
+          params,
+        );
+        if (rows.length === 0) {
+          res.status(404).json({ error: 'Promotion not found' });
+          return;
+        }
+        res.json(rowToPromotion(rows[0]));
+      } catch (err) {
+        if (err instanceof z.ZodError) {
+          res
+            .status(400)
+            .json({ error: 'Invalid update', details: err.issues });
+          return;
+        }
+        next(err);
       }
-      if (patch.startsAt !== undefined) {
-        params.push(patch.startsAt);
-        sets.push(`starts_at = $${params.length}`);
-      }
-      if (patch.endsAt !== undefined) {
-        params.push(patch.endsAt);
-        sets.push(`ends_at = $${params.length}`);
-      }
-      if (sets.length === 0) {
-        res.status(400).json({ error: 'Nothing to update' });
-        return;
-      }
-      params.push(req.params.id);
-      const { rows } = await pool.query(
-        `UPDATE promotions SET ${sets.join(', ')} WHERE id = $${params.length}::uuid RETURNING *`,
-        params,
-      );
-      if (rows.length === 0) {
-        res.status(404).json({ error: 'Promotion not found' });
-        return;
-      }
-      res.json(rowToPromotion(rows[0]));
-    } catch (err) {
-      if (err instanceof z.ZodError) {
-        res.status(400).json({ error: 'Invalid update', details: err.issues });
-        return;
-      }
-      next(err);
-    }
-  });
+    },
+  );
 
   // POST /api/promotions/quote — price lines with the store's live deals.
   // The single source of truth for what a customer pays; the POS Terminal
   // and the Commander ingest both call it (the ingest calls the engine
   // directly, same math, no HTTP round-trip).
-  router.post('/quote', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const body = quoteSchema.parse(req.body);
-      const { rows } = await pool.query(
-        `SELECT * FROM promotions WHERE store_id = $1::uuid AND active = TRUE`,
-        [body.storeId],
-      );
-      const priced = applyPromotions(
-        body.lines.map((l) => ({
-          product_id: l.productId,
-          qty: l.qty,
-          unitPriceCents: l.unitPriceCents,
-        })),
-        rows.map(rowToPromotion),
-      );
-      res.json({
-        lines: priced,
-        totalCents: priced.reduce((s, l) => s + l.totalCents, 0),
-        discountCents: priced.reduce((s, l) => s + l.discountCents, 0),
-      });
-    } catch (err) {
-      if (err instanceof z.ZodError) {
-        res.status(400).json({ error: 'Invalid quote request', details: err.issues });
-        return;
+  router.post(
+    '/quote',
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const body = quoteSchema.parse(req.body);
+        const { rows } = await pool.query(
+          `SELECT * FROM promotions WHERE store_id = $1::uuid AND active = TRUE`,
+          [body.storeId],
+        );
+        const priced = applyPromotions(
+          body.lines.map((l) => ({
+            product_id: l.productId,
+            qty: l.qty,
+            unitPriceCents: l.unitPriceCents,
+          })),
+          rows.map(rowToPromotion),
+        );
+        res.json({
+          lines: priced,
+          totalCents: priced.reduce((s, l) => s + l.totalCents, 0),
+          discountCents: priced.reduce((s, l) => s + l.discountCents, 0),
+        });
+      } catch (err) {
+        if (err instanceof z.ZodError) {
+          res
+            .status(400)
+            .json({ error: 'Invalid quote request', details: err.issues });
+          return;
+        }
+        next(err);
       }
-      next(err);
-    }
-  });
+    },
+  );
 
   return router;
 }

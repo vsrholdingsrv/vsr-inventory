@@ -11,7 +11,7 @@ import {
   verifyPassword,
   type AuthUser,
   type Role,
-} from '../auth';
+} from '../legacyAuth';
 import { isPgUniqueViolation, isUuid } from '../db';
 
 /**
@@ -101,112 +101,143 @@ export function authRouter(pool: Pool): Router {
   const auth = requireAuth(pool);
 
   /** Does the app still need its first owner account? (public) */
-  router.get('/status', async (_req: Request, res: Response, next: NextFunction) => {
-    try {
-      const { rows } = await pool.query<{ n: string }>(
-        `SELECT COUNT(*) AS n FROM users`,
-      );
-      res.json({ needsSetup: Number(rows[0]?.n ?? 0) === 0 });
-    } catch (err) {
-      next(err);
-    }
-  });
+  router.get(
+    '/status',
+    async (_req: Request, res: Response, next: NextFunction) => {
+      try {
+        const { rows } = await pool.query<{ n: string }>(
+          `SELECT COUNT(*) AS n FROM users`,
+        );
+        res.json({ needsSetup: Number(rows[0]?.n ?? 0) === 0 });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
 
   /** One-time first-run owner creation. Refuses once any user exists. */
-  router.post('/setup', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const parsed = setupSchema.safeParse(req.body);
-      if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' });
-        return;
-      }
-      const { name, email, password } = parsed.data;
-      const { rows: existing } = await pool.query<{ n: string }>(
-        `SELECT COUNT(*) AS n FROM users`,
-      );
-      if (Number(existing[0]?.n ?? 0) > 0) {
-        res.status(409).json({ error: 'Owner account already set up — sign in instead' });
-        return;
-      }
-      const passwordHash = await hashPassword(password);
-      const { rows } = await pool.query<UserRow>(
-        `INSERT INTO users (email, name, password_hash, role, store_id)
+  router.post(
+    '/setup',
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const parsed = setupSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res
+            .status(400)
+            .json({
+              error: parsed.error.issues[0]?.message ?? 'Invalid input',
+            });
+          return;
+        }
+        const { name, email, password } = parsed.data;
+        const { rows: existing } = await pool.query<{ n: string }>(
+          `SELECT COUNT(*) AS n FROM users`,
+        );
+        if (Number(existing[0]?.n ?? 0) > 0) {
+          res
+            .status(409)
+            .json({ error: 'Owner account already set up — sign in instead' });
+          return;
+        }
+        const passwordHash = await hashPassword(password);
+        const { rows } = await pool.query<UserRow>(
+          `INSERT INTO users (email, name, password_hash, role, store_id)
          VALUES ($1, $2, $3, 'owner', NULL)
          RETURNING id, email, name, role, store_id, active, created_at, last_login_at`,
-        [email, name, passwordHash],
-      );
-      const user = rows[0];
-      const token = await createSession(pool, user.id);
-      await logAudit(pool, {
-        user: publicUser(user),
-        action: 'auth.setup',
-        detail: 'Owner account created (first run)',
-      });
-      res.status(201).json({ token, user: publicUser(user) });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  router.post('/login', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const parsed = credentialsSchema.safeParse(req.body);
-      if (!parsed.success) {
-        res.status(400).json({ error: 'Enter your email and password' });
-        return;
-      }
-      const { email, password } = parsed.data;
-      if (loginThrottled(email)) {
-        res
-          .status(429)
-          .json({ error: 'Too many failed sign-ins. Wait a few minutes and try again.' });
-        return;
-      }
-      const { rows } = await pool.query<UserRow & { password_hash: string }>(
-        `SELECT id, email, name, role, store_id, active, created_at, last_login_at, password_hash
-           FROM users WHERE email = $1`,
-        [email],
-      );
-      const row = rows[0];
-      // Same answer for unknown email and wrong password.
-      if (!row || !(await verifyPassword(password, row.password_hash))) {
-        recordLoginFailure(email);
+          [email, name, passwordHash],
+        );
+        const user = rows[0];
+        const token = await createSession(pool, user.id);
         await logAudit(pool, {
-          email,
-          action: 'auth.login_failed',
-          detail: 'Wrong email or password',
+          user: publicUser(user),
+          action: 'auth.setup',
+          detail: 'Owner account created (first run)',
         });
-        res.status(401).json({ error: 'Wrong email or password' });
-        return;
+        res.status(201).json({ token, user: publicUser(user) });
+      } catch (err) {
+        next(err);
       }
-      if (!row.active) {
-        res
-          .status(403)
-          .json({ error: 'This account has been turned off. Ask the owner.' });
-        return;
-      }
-      loginFailures.delete(email);
-      await pool.query(`UPDATE users SET last_login_at = now() WHERE id = $1`, [row.id]);
-      const token = await createSession(pool, row.id);
-      await logAudit(pool, { user: publicUser(row), action: 'auth.login' });
-      res.json({ token, user: publicUser(row) });
-    } catch (err) {
-      next(err);
-    }
-  });
+    },
+  );
 
-  router.post('/logout', auth, async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const header = req.header('authorization') ?? '';
-      const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
-      if (token) {
-        await pool.query(`DELETE FROM sessions WHERE token_hash = $1`, [hashToken(token)]);
+  router.post(
+    '/login',
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const parsed = credentialsSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: 'Enter your email and password' });
+          return;
+        }
+        const { email, password } = parsed.data;
+        if (loginThrottled(email)) {
+          res
+            .status(429)
+            .json({
+              error:
+                'Too many failed sign-ins. Wait a few minutes and try again.',
+            });
+          return;
+        }
+        const { rows } = await pool.query<UserRow & { password_hash: string }>(
+          `SELECT id, email, name, role, store_id, active, created_at, last_login_at, password_hash
+           FROM users WHERE email = $1`,
+          [email],
+        );
+        const row = rows[0];
+        // Same answer for unknown email and wrong password.
+        if (!row || !(await verifyPassword(password, row.password_hash))) {
+          recordLoginFailure(email);
+          await logAudit(pool, {
+            email,
+            action: 'auth.login_failed',
+            detail: 'Wrong email or password',
+          });
+          res.status(401).json({ error: 'Wrong email or password' });
+          return;
+        }
+        if (!row.active) {
+          res
+            .status(403)
+            .json({
+              error: 'This account has been turned off. Ask the owner.',
+            });
+          return;
+        }
+        loginFailures.delete(email);
+        await pool.query(
+          `UPDATE users SET last_login_at = now() WHERE id = $1`,
+          [row.id],
+        );
+        const token = await createSession(pool, row.id);
+        await logAudit(pool, { user: publicUser(row), action: 'auth.login' });
+        res.json({ token, user: publicUser(row) });
+      } catch (err) {
+        next(err);
       }
-      res.json({ ok: true });
-    } catch (err) {
-      next(err);
-    }
-  });
+    },
+  );
+
+  router.post(
+    '/logout',
+    auth,
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const header = req.header('authorization') ?? '';
+        const token = header.startsWith('Bearer ')
+          ? header.slice(7).trim()
+          : '';
+        if (token) {
+          await pool.query(`DELETE FROM sessions WHERE token_hash = $1`, [
+            hashToken(token),
+          ]);
+        }
+        res.json({ ok: true });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
 
   router.get('/me', auth, (req: Request, res: Response) => {
     res.json({ user: req.user });
@@ -240,7 +271,9 @@ export function authRouter(pool: Pool): Router {
     try {
       const parsed = createUserSchema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' });
+        res
+          .status(400)
+          .json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' });
         return;
       }
       const { name, email, password, role, storeId } = parsed.data;
@@ -281,7 +314,9 @@ export function authRouter(pool: Pool): Router {
       }
       const parsed = patchUserSchema.safeParse(req.body);
       if (!parsed.success) {
-        res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' });
+        res
+          .status(400)
+          .json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' });
         return;
       }
       const { rows: currentRows } = await pool.query<UserRow>(
@@ -308,20 +343,31 @@ export function authRouter(pool: Pool): Router {
           .json({ error: `A ${nextRole} must be assigned to a store` });
         return;
       }
-      if (current.id === req.user?.id && (!nextActive || nextRole !== 'owner')) {
+      if (
+        current.id === req.user?.id &&
+        (!nextActive || nextRole !== 'owner')
+      ) {
         res
           .status(400)
-          .json({ error: 'You cannot turn off or demote your own owner account' });
+          .json({
+            error: 'You cannot turn off or demote your own owner account',
+          });
         return;
       }
       // Never leave the business with no active owner.
-      if (current.role === 'owner' && current.active && (nextRole !== 'owner' || !nextActive)) {
+      if (
+        current.role === 'owner' &&
+        current.active &&
+        (nextRole !== 'owner' || !nextActive)
+      ) {
         const { rows: owners } = await pool.query<{ n: string }>(
           `SELECT COUNT(*) AS n FROM users WHERE role = 'owner' AND active = TRUE AND id <> $1::uuid`,
           [current.id],
         );
         if (Number(owners[0]?.n ?? 0) === 0) {
-          res.status(400).json({ error: 'There must always be at least one active owner' });
+          res
+            .status(400)
+            .json({ error: 'There must always be at least one active owner' });
           return;
         }
       }
@@ -330,11 +376,19 @@ export function authRouter(pool: Pool): Router {
             SET name = COALESCE($2, name), role = $3, store_id = $4, active = $5
           WHERE id = $1::uuid
           RETURNING id, email, name, role, store_id, active, created_at, last_login_at`,
-        [current.id, parsed.data.name ?? null, nextRole, nextStoreId, nextActive],
+        [
+          current.id,
+          parsed.data.name ?? null,
+          nextRole,
+          nextStoreId,
+          nextActive,
+        ],
       );
       // Turning an account off ends its live sessions immediately.
       if (!nextActive) {
-        await pool.query(`DELETE FROM sessions WHERE user_id = $1`, [current.id]);
+        await pool.query(`DELETE FROM sessions WHERE user_id = $1`, [
+          current.id,
+        ]);
       }
       // Owner password reset: new password + sign out everywhere.
       if (parsed.data.password) {
@@ -343,7 +397,9 @@ export function authRouter(pool: Pool): Router {
           current.id,
           passwordHash,
         ]);
-        await pool.query(`DELETE FROM sessions WHERE user_id = $1`, [current.id]);
+        await pool.query(`DELETE FROM sessions WHERE user_id = $1`, [
+          current.id,
+        ]);
         await logAudit(pool, {
           user: req.user,
           action: 'user.password_reset',
