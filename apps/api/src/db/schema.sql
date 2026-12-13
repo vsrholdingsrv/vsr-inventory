@@ -197,6 +197,7 @@ GROUP BY store_id, product_id;
 
 -- Convenience: every stocked product at every store, with on-hand (0 when
 -- no movements exist yet) and par level for low-stock checks.
+DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_views WHERE viewname='store_inventory' AND schemaname=current_schema()) THEN
 CREATE OR REPLACE VIEW store_inventory AS
 SELECT
   ps.store_id,
@@ -213,6 +214,7 @@ FROM product_stores ps
 JOIN products p ON p.id = ps.product_id
 LEFT JOIN store_product_on_hand oh
   ON oh.store_id = ps.store_id AND oh.product_id = ps.product_id;
+END IF; END $$;
 
 -- ============================================================ v0.2.0: back office
 -- Price book pushes, promotions, fuel, lottery, ordering, daily close,
@@ -387,6 +389,70 @@ CREATE TABLE IF NOT EXISTS subscriptions (
   UNIQUE (store_id, plan)
 );
 
+-- v0.3: accounts, sessions, store access, product setup and sales reporting.
+CREATE TABLE IF NOT EXISTS app_users (
+ id UUID PRIMARY KEY DEFAULT gen_random_uuid(), email TEXT NOT NULL UNIQUE,
+ name TEXT NOT NULL, password_hash TEXT NOT NULL,
+ role TEXT NOT NULL CHECK (role IN ('owner','manager','employee')), active BOOLEAN NOT NULL DEFAULT TRUE,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS user_stores (
+ user_id UUID NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
+ store_id UUID NOT NULL REFERENCES stores(id) ON DELETE CASCADE, PRIMARY KEY(user_id,store_id)
+);
+CREATE TABLE IF NOT EXISTS app_sessions (
+ token_hash TEXT PRIMARY KEY, user_id UUID NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
+ expires_at TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE IF NOT EXISTS login_attempts (
+ key TEXT PRIMARY KEY, attempts INTEGER NOT NULL, started_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE product_stores ADD COLUMN IF NOT EXISTS location TEXT NOT NULL DEFAULT '';
+ALTER TABLE product_stores ADD COLUMN IF NOT EXISTS supplier_id UUID REFERENCES suppliers(id);
+ALTER TABLE purchase_orders ADD COLUMN IF NOT EXISTS delivery_started_at TIMESTAMPTZ;
+ALTER TABLE purchase_orders ADD COLUMN IF NOT EXISTS delivery_status TEXT NOT NULL DEFAULT 'not_sent';
+ALTER TABLE purchase_orders ADD COLUMN IF NOT EXISTS delivery_message_id TEXT;
+ALTER TABLE purchase_orders ADD COLUMN IF NOT EXISTS delivery_error TEXT;
+ALTER TABLE movements ADD COLUMN IF NOT EXISTS revenue_cents INTEGER CHECK (revenue_cents >= 0);
+ALTER TABLE movements ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'manual';
+ALTER TABLE movements ADD COLUMN IF NOT EXISTS occurred_at TIMESTAMPTZ;
+-- Stable source IDs allow re-importing overlapping files without posting sales twice.
+CREATE TABLE IF NOT EXISTS sales_batches (
+ id UUID PRIMARY KEY DEFAULT gen_random_uuid(), store_id UUID NOT NULL REFERENCES stores(id),
+ file_hash TEXT NOT NULL, row_count INTEGER NOT NULL, imported_by UUID REFERENCES app_users(id),
+ created_at TIMESTAMPTZ NOT NULL DEFAULT now(), UNIQUE(store_id,file_hash)
+);
+CREATE TABLE IF NOT EXISTS imported_sales (
+ store_id UUID NOT NULL REFERENCES stores(id), transaction_id TEXT NOT NULL, line_id TEXT NOT NULL,
+ fingerprint TEXT NOT NULL, import_id UUID NOT NULL REFERENCES sales_batches(id),
+ PRIMARY KEY(store_id,transaction_id,line_id)
+);
+-- Add columns at the end to preserve existing view consumers.
+CREATE OR REPLACE VIEW store_inventory AS
+SELECT ps.store_id, ps.product_id, p.barcode, p.name, p.category, p.cost_cents,
+ ps.price_cents, ps.margin_pct, ps.par_qty, COALESCE(oh.on_hand,0)::INTEGER AS on_hand,
+ ps.reorder_point, ps.location, ps.supplier_id, COALESCE(s.name,'') AS supplier
+FROM product_stores ps JOIN products p ON p.id=ps.product_id
+LEFT JOIN store_product_on_hand oh ON oh.store_id=ps.store_id AND oh.product_id=ps.product_id
+LEFT JOIN suppliers s ON s.id=ps.supplier_id;
+
+-- Serialize ledger writes on the product row, including all legacy writers.
+-- READ COMMITTED statements after the lock see earlier committed movements.
+CREATE OR REPLACE FUNCTION guard_stock() RETURNS trigger AS $$
+DECLARE stock BIGINT;
+BEGIN
+ PERFORM 1 FROM products WHERE id=NEW.product_id FOR UPDATE;
+ IF NEW.cost_cents IS NULL THEN SELECT cost_cents INTO NEW.cost_cents FROM products WHERE id=NEW.product_id; END IF;
+ SELECT COALESCE(SUM(qty_delta),0) INTO stock FROM movements
+ WHERE store_id=NEW.store_id AND product_id=NEW.product_id;
+ IF stock + NEW.qty_delta < 0 THEN RAISE EXCEPTION 'Insufficient stock' USING ERRCODE='23514'; END IF;
+ RETURN NEW;
+END; $$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS trg_stock_guard ON movements;
+CREATE TRIGGER trg_stock_guard BEFORE INSERT ON movements FOR EACH ROW EXECUTE FUNCTION guard_stock();
+
+-- Retain v0.3-v0.5 tables and history.
 -- ============================================================ v0.3.0: login + roles
 -- Owner / employee accounts. The owner sees every store and manages
 -- users, billing and store settings; an employee is tied to one store
@@ -505,3 +571,23 @@ CREATE TABLE IF NOT EXISTS sales_import_lines (
 );
 CREATE INDEX IF NOT EXISTS idx_sales_import_lines_import
   ON sales_import_lines (import_id);
+
+-- Upgrade existing accounts once, preserving IDs and password hashes. Old bearer
+-- sessions are intentionally not migrated; users sign in again with the same password.
+CREATE TABLE IF NOT EXISTS app_migrations (name TEXT PRIMARY KEY);
+DO $$ BEGIN
+IF NOT EXISTS(SELECT 1 FROM app_migrations WHERE name='legacy-accounts-v06') THEN
+INSERT INTO app_users(id,email,name,password_hash,role,active,created_at)
+SELECT id,email,name,password_hash,role,active,created_at FROM users
+ON CONFLICT DO NOTHING;
+INSERT INTO user_stores(user_id,store_id)
+SELECT u.id,u.store_id FROM users u JOIN app_users a ON a.id=u.id
+WHERE u.store_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM user_stores x WHERE x.user_id=u.id)
+ON CONFLICT DO NOTHING;
+INSERT INTO app_migrations(name) VALUES('legacy-accounts-v06');
+END IF;
+END $$;
+ALTER TABLE audit_log DROP CONSTRAINT IF EXISTS audit_log_user_id_fkey;
+ALTER TABLE audit_log ADD CONSTRAINT audit_log_user_id_fkey FOREIGN KEY(user_id) REFERENCES app_users(id) ON DELETE SET NULL;
+ALTER TABLE sales_imports DROP CONSTRAINT IF EXISTS sales_imports_created_by_fkey;
+ALTER TABLE sales_imports ADD CONSTRAINT sales_imports_created_by_fkey FOREIGN KEY(created_by) REFERENCES app_users(id) ON DELETE SET NULL;

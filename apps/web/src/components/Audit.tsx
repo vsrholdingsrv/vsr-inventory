@@ -34,8 +34,8 @@ export default function Audit() {
     <div className="card">
       <h2 style={{ marginTop: 0 }}>Activity log</h2>
       <p className="muted">
-        Who signed in, who changed users or passwords, and who pushed
-        prices. Only owners see this.
+        Who signed in, who changed users or passwords, and who pushed prices.
+        Only owners see this.
       </p>
       {error && <p className="error">{error}</p>}
       {loading && <p className="muted">Loading…</p>}

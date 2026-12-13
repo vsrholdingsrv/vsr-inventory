@@ -13,6 +13,8 @@ import type { Pool } from 'pg';
  */
 export async function migrateDatabase(pool: Pool): Promise<void> {
   const candidates = [
+    path.join(__dirname, '../../src/db/schema.sql'),
+    path.join(process.cwd(), 'apps/api/src/db/schema.sql'),
     path.join(process.cwd(), 'src/db/schema.sql'),
     path.join(__dirname, 'schema.sql'),
     path.join(__dirname, '../db/schema.sql'),
@@ -20,9 +22,7 @@ export async function migrateDatabase(pool: Pool): Promise<void> {
   ];
   const schemaPath = candidates.find((p) => fs.existsSync(p));
   if (!schemaPath) {
-    throw new Error(
-      `schema.sql not found (tried: ${candidates.join(', ')})`,
-    );
+    throw new Error(`schema.sql not found (tried: ${candidates.join(', ')})`);
   }
   const sql = fs.readFileSync(schemaPath, 'utf8');
   await pool.query(sql);

@@ -1,5 +1,10 @@
 import { useEffect, useState } from 'react';
-import { getProductByBarcode, postSale, quotePrices, type Product } from '../api';
+import {
+  getProductByBarcode,
+  simulateSale,
+  quotePrices,
+  type Product,
+} from '../api';
 
 interface Line {
   product: Product;
@@ -12,7 +17,12 @@ export default function PosTerminal() {
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [quote, setQuote] = useState<{ totalCents: number; discountCents: number; names: string[] } | null>(null);
+  const [transactionId, setTransactionId] = useState(() => crypto.randomUUID());
+  const [quote, setQuote] = useState<{
+    totalCents: number;
+    discountCents: number;
+    names: string[];
+  } | null>(null);
 
   const total = lines.reduce((s, l) => s + l.qty * l.product.price, 0);
 
@@ -36,7 +46,13 @@ export default function PosTerminal() {
         setQuote({
           totalCents: q.totalCents,
           discountCents: q.discountCents,
-          names: [...new Set(q.lines.map((x) => x.promotionName).filter((n): n is string => n !== null))],
+          names: [
+            ...new Set(
+              q.lines
+                .map((x) => x.promotionName)
+                .filter((n): n is string => n !== null),
+            ),
+          ],
         });
       })
       .catch(() => {
@@ -70,7 +86,9 @@ export default function PosTerminal() {
       });
       setBarcode('');
     } catch (e) {
-      setError(e instanceof Error ? e.message : `No product found for ${code}.`);
+      setError(
+        e instanceof Error ? e.message : `No product found for ${code}.`,
+      );
     } finally {
       setBusy(false);
     }
@@ -81,25 +99,23 @@ export default function PosTerminal() {
     setBusy(true);
     setError(null);
     try {
-      let grandTotal = 0;
-      const note =
-        quote && quote.discountCents > 0
-          ? `Sale — POS Terminal — deals (${quote.names.join(', ')}) saved $${(quote.discountCents / 100).toFixed(2)}`
-          : undefined;
-      for (const line of lines) {
-        const res = await postSale({ barcode: line.product.barcode, qty: line.qty, note });
-        grandTotal += res.transactionTotal;
-      }
-      const charged = quote ? quote.totalCents / 100 : grandTotal;
-      setMessage(
-        `Sale complete — ${lines.length} line(s), total $${charged.toFixed(2)}` +
-          (quote && quote.discountCents > 0
-            ? ` (deals saved $${(quote.discountCents / 100).toFixed(2)}).`
-            : '.'),
+      const result = await simulateSale(
+        lines.map((l) => ({ productId: l.product.id, qty: l.qty })),
+        transactionId,
       );
+      setMessage(
+        result.duplicate
+          ? 'This transaction was already posted; no duplicate sale was created.'
+          : `Simulated sale complete — $${(result.totalCents / 100).toFixed(2)}`,
+      );
+      setTransactionId(crypto.randomUUID());
       setLines([]);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Sale failed. Some lines may already be posted — check the Ledger.');
+      setError(
+        e instanceof Error
+          ? e.message
+          : 'Sale could not be confirmed. Retry uses the same transaction ID.',
+      );
     } finally {
       setBusy(false);
     }
@@ -108,8 +124,9 @@ export default function PosTerminal() {
   return (
     <div>
       <div className="notice">
-        POS Terminal — sales post to the ledger as they are rung. In the prototype the
-        Commander feed is simulated; this terminal posts sales through the VSR API.
+        POS Terminal — simulated sales post together when you complete the
+        transaction. The Commander feed is simulated; this terminal posts sales
+        through the VSR API.
       </div>
 
       <div className="card">
@@ -125,7 +142,11 @@ export default function PosTerminal() {
             inputMode="numeric"
             autoFocus
           />
-          <button className="primary" onClick={() => void ring()} disabled={busy}>
+          <button
+            className="primary"
+            onClick={() => void ring()}
+            disabled={busy}
+          >
             Add
           </button>
         </div>
@@ -166,7 +187,9 @@ export default function PosTerminal() {
                           : 1;
                         setLines((prev) =>
                           prev.map((x) =>
-                            x.product.barcode === l.product.barcode ? { ...x, qty: capped } : x,
+                            x.product.barcode === l.product.barcode
+                              ? { ...x, qty: capped }
+                              : x,
                           ),
                         );
                       }}
@@ -178,7 +201,11 @@ export default function PosTerminal() {
                     <button
                       className="secondary"
                       onClick={() =>
-                        setLines((prev) => prev.filter((x) => x.product.barcode !== l.product.barcode))
+                        setLines((prev) =>
+                          prev.filter(
+                            (x) => x.product.barcode !== l.product.barcode,
+                          ),
+                        )
                       }
                     >
                       Remove
@@ -189,18 +216,29 @@ export default function PosTerminal() {
             </tbody>
           </table>
         )}
-        <p className="stat">Total: ${(quote ? quote.totalCents / 100 : total).toFixed(2)}</p>
+        <p className="stat">
+          Total: ${(quote ? quote.totalCents / 100 : total).toFixed(2)}
+        </p>
         {quote && quote.discountCents > 0 && (
           <p>
-            Deals applied ({quote.names.join(', ')}): you save ${(quote.discountCents / 100).toFixed(2)} off the
-            ${total.toFixed(2)} list price.
+            Deals applied ({quote.names.join(', ')}): you save $
+            {(quote.discountCents / 100).toFixed(2)} off the ${total.toFixed(2)}{' '}
+            list price.
           </p>
         )}
         <div style={{ display: 'flex', gap: 8 }}>
-          <button className="primary" onClick={() => void completeSale()} disabled={busy || lines.length === 0}>
+          <button
+            className="primary"
+            onClick={() => void completeSale()}
+            disabled={busy || lines.length === 0}
+          >
             Complete sale
           </button>
-          <button className="secondary" onClick={() => setLines([])} disabled={lines.length === 0}>
+          <button
+            className="secondary"
+            onClick={() => setLines([])}
+            disabled={lines.length === 0}
+          >
             Void
           </button>
         </div>

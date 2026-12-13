@@ -5,7 +5,9 @@ import { isPgForeignKeyViolation } from '../db';
 
 const closeSchema = z.object({
   storeId: z.string().uuid(),
-  closeDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'closeDate must be YYYY-MM-DD'),
+  closeDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'closeDate must be YYYY-MM-DD'),
   countedCashCents: z.number().int().min(0),
   cardCents: z.number().int().min(0).default(0),
   lotteryCents: z.number().int().min(0).default(0),
@@ -46,7 +48,7 @@ export function dailyCloseRouter(pool: Pool): Router {
                 COUNT(*)::INTEGER AS transaction_count
            FROM pos_transactions
           WHERE store_id = $1::uuid
-            AND DATE(COALESCE(occurred_at, created_at)) = $2::date`,
+            AND source IN ('csv','csv-import') AND DATE(COALESCE(occurred_at, created_at) AT TIME ZONE 'UTC') = $2::date`,
         [body.storeId, body.closeDate],
       );
       const expected = Number(sales[0]?.expected_sales_cents ?? 0);
@@ -67,7 +69,9 @@ export function dailyCloseRouter(pool: Pool): Router {
         ],
       );
       if (rows.length === 0) {
-        res.status(409).json({ error: `A close already exists for ${body.closeDate} at this store` });
+        res.status(409).json({
+          error: `A close already exists for ${body.closeDate} at this store`,
+        });
         return;
       }
       res.status(201).json({
@@ -77,7 +81,9 @@ export function dailyCloseRouter(pool: Pool): Router {
       });
     } catch (err) {
       if (err instanceof z.ZodError) {
-        res.status(400).json({ error: 'Invalid daily close', details: err.issues });
+        res
+          .status(400)
+          .json({ error: 'Invalid daily close', details: err.issues });
         return;
       }
       if (isPgForeignKeyViolation(err)) {

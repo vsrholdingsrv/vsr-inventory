@@ -17,7 +17,12 @@ const createStoreSchema = z.object({
 const rolloutSchema = z.object({
   /** Explicit per-product margins. */
   margins: z
-    .array(z.object({ productId: z.string().uuid(), marginPct: z.number().min(0).max(500) }))
+    .array(
+      z.object({
+        productId: z.string().uuid(),
+        marginPct: z.number().min(0).max(500),
+      }),
+    )
     .optional(),
   /** Fallback margin applied to every product carried by the store. */
   defaultMarginPct: z.number().min(0).max(500).optional(),
@@ -30,50 +35,49 @@ export function storesRouter(pool: Pool): Router {
     try {
       // margin_pct is the store's most common per-product margin (from
       // product_stores); NULL when the store carries nothing yet.
-      // An employee only ever sees their own store (v0.3.0 roles).
-      const employeeStoreId =
-        req.user?.role === 'employee' ? req.user.storeId : null;
       const { rows } = await pool.query(
         `SELECT s.id, s.code, s.name, s.city, s.state, s.address, s.is_home,
                 s.register_id, s.created_at,
                 (SELECT mode() WITHIN GROUP (ORDER BY ps.margin_pct)
                    FROM product_stores ps WHERE ps.store_id = s.id) AS margin_pct
-           FROM stores s
-          WHERE ($1::uuid IS NULL OR s.id = $1::uuid)
-          ORDER BY s.code`,
-        [employeeStoreId],
+           FROM stores s ORDER BY s.code`,
       );
-      res.json(rows);
+      res.json(
+        req.user && req.user.role !== 'owner'
+          ? rows.filter((r: { id: string }) =>
+              req.user!.storeIds.includes(r.id),
+            )
+          : rows,
+      );
     } catch (err) {
       next(err);
     }
   });
 
-  router.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const storeId = await resolveStoreId(pool, req.params.id);
-      if (!storeId) {
-        res.status(404).json({ error: 'Store not found' });
-        return;
-      }
-      if (req.user?.role === 'employee' && req.user.storeId !== storeId) {
-        res.status(403).json({ error: 'You can only work in your own store' });
-        return;
-      }
-      const { rows } = await pool.query(
-        `SELECT id, code, name, city, state, address, is_home, register_id, created_at
+  router.get(
+    '/:id',
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const storeId = await resolveStoreId(pool, req.params.id);
+        if (!storeId) {
+          res.status(404).json({ error: 'Store not found' });
+          return;
+        }
+        const { rows } = await pool.query(
+          `SELECT id, code, name, city, state, address, is_home, register_id, created_at
            FROM stores WHERE id = $1::uuid`,
-        [storeId],
-      );
-      if (rows.length === 0) {
-        res.status(404).json({ error: 'Store not found' });
-        return;
+          [storeId],
+        );
+        if (rows.length === 0) {
+          res.status(404).json({ error: 'Store not found' });
+          return;
+        }
+        res.json(rows[0]);
+      } catch (err) {
+        next(err);
       }
-      res.json(rows[0]);
-    } catch (err) {
-      next(err);
-    }
-  });
+    },
+  );
 
   router.post('/', async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -98,7 +102,9 @@ export function storesRouter(pool: Pool): Router {
         return;
       }
       if (isPgUniqueViolation(err)) {
-        res.status(409).json({ error: `Store code ${req.body?.code} already exists` });
+        res
+          .status(409)
+          .json({ error: `Store code ${req.body?.code} already exists` });
         return;
       }
       next(err);
@@ -110,120 +116,136 @@ export function storesRouter(pool: Pool): Router {
    * state, address, is_home). Per-product margins are NOT set here; use
    * POST /api/stores/:id/rollout for margin repricing.
    */
-  router.patch('/:id', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const patchSchema = z.object({
-        name: z.string().min(1).optional(),
-        city: z.string().optional(),
-        state: z.string().optional(),
-        address: z.string().optional(),
-        isHome: z.boolean().optional(),
-      });
-      const body = patchSchema.parse(req.body);
-      const sets: string[] = [];
-      const params: unknown[] = [];
-      const map: Record<string, string> = {
-        name: 'name',
-        city: 'city',
-        state: 'state',
-        address: 'address',
-        isHome: 'is_home',
-      };
-      for (const [key, col] of Object.entries(map)) {
-        if (body[key as keyof typeof body] !== undefined) {
-          params.push(body[key as keyof typeof body]);
-          sets.push(`${col} = $${params.length}`);
+  router.patch(
+    '/:id',
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const patchSchema = z.object({
+          name: z.string().min(1).optional(),
+          city: z.string().optional(),
+          state: z.string().optional(),
+          address: z.string().optional(),
+          isHome: z.boolean().optional(),
+        });
+        const body = patchSchema.parse(req.body);
+        const sets: string[] = [];
+        const params: unknown[] = [];
+        const map: Record<string, string> = {
+          name: 'name',
+          city: 'city',
+          state: 'state',
+          address: 'address',
+          isHome: 'is_home',
+        };
+        for (const [key, col] of Object.entries(map)) {
+          if (body[key as keyof typeof body] !== undefined) {
+            params.push(body[key as keyof typeof body]);
+            sets.push(`${col} = $${params.length}`);
+          }
         }
+        if (sets.length === 0) {
+          res.status(400).json({ error: 'Nothing to update' });
+          return;
+        }
+        const storeId = await resolveStoreId(pool, req.params.id);
+        if (!storeId) {
+          res.status(404).json({ error: 'Store not found' });
+          return;
+        }
+        params.push(storeId);
+        const { rows } = await pool.query(
+          `UPDATE stores SET ${sets.join(', ')} WHERE id = $${params.length}::uuid RETURNING *`,
+          params,
+        );
+        if (rows.length === 0) {
+          res.status(404).json({ error: 'Store not found' });
+          return;
+        }
+        res.json(rows[0]);
+      } catch (err) {
+        if (err instanceof z.ZodError) {
+          res
+            .status(400)
+            .json({ error: 'Invalid store update', details: err.issues });
+          return;
+        }
+        next(err);
       }
-      if (sets.length === 0) {
-        res.status(400).json({ error: 'Nothing to update' });
-        return;
-      }
-      const storeId = await resolveStoreId(pool, req.params.id);
-      if (!storeId) {
-        res.status(404).json({ error: 'Store not found' });
-        return;
-      }
-      params.push(storeId);
-      const { rows } = await pool.query(
-        `UPDATE stores SET ${sets.join(', ')} WHERE id = $${params.length}::uuid RETURNING *`,
-        params,
-      );
-      if (rows.length === 0) {
-        res.status(404).json({ error: 'Store not found' });
-        return;
-      }
-      res.json(rows[0]);
-    } catch (err) {
-      if (err instanceof z.ZodError) {
-        res.status(400).json({ error: 'Invalid store update', details: err.issues });
-        return;
-      }
-      next(err);
-    }
-  });
+    },
+  );
 
   /**
    * POST /api/stores/:id/rollout — set per-store margins and reprice from cost.
    * For each product: price_cents = priceFromCost(cost_cents, marginPct).
    * Upserts product_stores; existing on-hand is untouched (pricing is not stock).
    */
-  router.post('/:id/rollout', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const body = rolloutSchema.parse(req.body);
-      if (!body.margins && body.defaultMarginPct === undefined) {
-        res.status(400).json({ error: 'Provide margins[] and/or defaultMarginPct' });
-        return;
-      }
+  router.post(
+    '/:id/rollout',
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const body = rolloutSchema.parse(req.body);
+        if (!body.margins && body.defaultMarginPct === undefined) {
+          res
+            .status(400)
+            .json({ error: 'Provide margins[] and/or defaultMarginPct' });
+          return;
+        }
 
-      const storeId = await resolveStoreId(pool, req.params.id);
-      if (!storeId) {
-        res.status(404).json({ error: 'Store not found' });
-        return;
-      }
+        const storeId = await resolveStoreId(pool, req.params.id);
+        if (!storeId) {
+          res.status(404).json({ error: 'Store not found' });
+          return;
+        }
 
-      const explicit = new Map(
-        (body.margins ?? []).map((m) => [m.productId, m.marginPct]),
-      );
+        const explicit = new Map(
+          (body.margins ?? []).map((m) => [m.productId, m.marginPct]),
+        );
 
-      // Only reprice products this store already carries. Repricing every
-      // product in the catalog would silently stock uncarried products at
-      // the store (new product_stores rows) and inflate the dashboard's
-      // stocked-product / low-stock counts.
-      const { rows: products } = await pool.query(
-        `SELECT p.id, p.cost_cents, p.price_cents
+        // Only reprice products this store already carries. Repricing every
+        // product in the catalog would silently stock uncarried products at
+        // the store (new product_stores rows) and inflate the dashboard's
+        // stocked-product / low-stock counts.
+        const { rows: products } = await pool.query(
+          `SELECT p.id, p.cost_cents, p.price_cents
            FROM products p
            JOIN product_stores ps
              ON ps.product_id = p.id AND ps.store_id = $1::uuid`,
-        [storeId],
-      );
+          [storeId],
+        );
 
-      const updated: Array<{ productId: string; marginPct: number; priceCents: number }> = [];
-      for (const product of products) {
-        const marginPct = explicit.get(product.id) ?? body.defaultMarginPct;
-        if (marginPct === undefined) continue;
-        const priceCents = priceFromCost(product.cost_cents, marginPct);
-        await pool.query(
-          `INSERT INTO product_stores (store_id, product_id, margin_pct, price_cents)
+        const updated: Array<{
+          productId: string;
+          marginPct: number;
+          priceCents: number;
+        }> = [];
+        for (const product of products) {
+          const marginPct = explicit.get(product.id) ?? body.defaultMarginPct;
+          if (marginPct === undefined) continue;
+          const priceCents = priceFromCost(product.cost_cents, marginPct);
+          await pool.query(
+            `INSERT INTO product_stores (store_id, product_id, margin_pct, price_cents)
            VALUES ($1, $2, $3, $4)
            ON CONFLICT (store_id, product_id)
            DO UPDATE SET margin_pct = EXCLUDED.margin_pct,
                          price_cents = EXCLUDED.price_cents,
                          updated_at = now()`,
-          [storeId, product.id, marginPct, priceCents],
-        );
-        updated.push({ productId: product.id, marginPct, priceCents });
-      }
+            [storeId, product.id, marginPct, priceCents],
+          );
+          updated.push({ productId: product.id, marginPct, priceCents });
+        }
 
-      res.json({ storeId, updatedCount: updated.length, updated });
-    } catch (err) {
-      if (err instanceof z.ZodError) {
-        res.status(400).json({ error: 'Invalid rollout', details: err.issues });
-        return;
+        res.json({ storeId, updatedCount: updated.length, updated });
+      } catch (err) {
+        if (err instanceof z.ZodError) {
+          res
+            .status(400)
+            .json({ error: 'Invalid rollout', details: err.issues });
+          return;
+        }
+        next(err);
       }
-      next(err);
-    }
-  });
+    },
+  );
 
   return router;
 }

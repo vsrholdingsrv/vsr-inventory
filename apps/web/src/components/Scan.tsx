@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { BrowserMultiFormatReader, type IScannerControls } from '@zxing/browser';
+import {
+  BrowserMultiFormatReader,
+  type IScannerControls,
+} from '@zxing/browser';
 import { DecodeHintType } from '@zxing/library';
 import { getProductByBarcode, postSale, type Product } from '../api';
 import AddProductForm from './AddProductForm';
@@ -11,7 +14,7 @@ const DEMO_BARCODES = [
   { label: 'Pepsi 012000000927', barcode: '012000000927' },
 ];
 
-export default function Scan() {
+export default function Scan({ owner = true }: { owner?: boolean }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const readerRef = useRef<BrowserMultiFormatReader | null>(null);
   const controlsRef = useRef<IScannerControls | null>(null);
@@ -92,7 +95,9 @@ export default function Scan() {
       setProduct(null);
       // Unknown barcode: offer to add the product instead of a dead end.
       setUnknownBarcode(code);
-      setError(e instanceof Error ? e.message : `No product found for ${code}.`);
+      setError(
+        e instanceof Error ? e.message : `No product found for ${code}.`,
+      );
     } finally {
       setBusy(false);
     }
@@ -107,7 +112,9 @@ export default function Scan() {
       const result = await getReader().decodeFromImageUrl(url);
       await lookup(result.getText());
     } catch {
-      setError('Could not read a barcode from that photo. Try a closer, well-lit shot or enter the code manually.');
+      setError(
+        'Could not read a barcode from that photo. Try a closer, well-lit shot or enter the code manually.',
+      );
     } finally {
       URL.revokeObjectURL(url);
     }
@@ -122,7 +129,9 @@ export default function Scan() {
     try {
       const res = await postSale({ barcode: product.barcode, qty: sellQty });
       setProduct(res.product);
-      setMessage(`Sold ${sellQty} × ${product.name}. Transaction total $${res.transactionTotal.toFixed(2)}.`);
+      setMessage(
+        `Sold ${sellQty} × ${product.name}. Transaction total $${res.transactionTotal.toFixed(2)}.`,
+      );
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Sale failed.');
     } finally {
@@ -135,7 +144,9 @@ export default function Scan() {
       <div className="card">
         <h2>Scan a product</h2>
         <video ref={videoRef} className="scan-video" muted playsInline />
-        <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
+        <div
+          style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}
+        >
           {!scanning ? (
             <button className="primary" onClick={() => void startCamera()}>
               Start camera scan
@@ -171,7 +182,11 @@ export default function Scan() {
               placeholder="e.g. 049000050103"
               inputMode="numeric"
             />
-            <button className="secondary" onClick={() => void lookup(manual)} disabled={busy}>
+            <button
+              className="secondary"
+              onClick={() => void lookup(manual)}
+              disabled={busy}
+            >
               Look up
             </button>
           </div>
@@ -197,7 +212,7 @@ export default function Scan() {
       {error && <p className="error">{error}</p>}
       {message && <p>{message}</p>}
 
-      {unknownBarcode && !product && (
+      {owner && unknownBarcode && !product && (
         <AddProductForm
           barcode={unknownBarcode}
           onAdded={(p) => {
@@ -205,7 +220,9 @@ export default function Scan() {
             setProduct(p);
             setQty(1);
             setError(null);
-            setMessage(`${p.name} added — ready to scan and sell. Receive stock first if on hand is 0.`);
+            setMessage(
+              `${p.name} added — ready to scan and sell. Receive stock first if on hand is 0.`,
+            );
           }}
           onCancel={() => setUnknownBarcode(null)}
         />
@@ -241,7 +258,9 @@ export default function Scan() {
           </div>
 
           <div className="field">
-            <label htmlFor="sale-qty">Quantity (capped at on-hand: {product.onHand})</label>
+            <label htmlFor="sale-qty">
+              Quantity (capped at on-hand: {product.onHand})
+            </label>
             <input
               id="sale-qty"
               type="number"
@@ -250,23 +269,39 @@ export default function Scan() {
               value={qty}
               onChange={(e) => {
                 const n = Number(e.target.value);
-                setQty(Number.isFinite(n) ? Math.max(1, Math.min(n, product.onHand)) : 1);
+                setQty(
+                  Number.isFinite(n)
+                    ? Math.max(1, Math.min(n, product.onHand))
+                    : 1,
+                );
               }}
             />
           </div>
 
           <div style={{ display: 'flex', gap: 8 }}>
-            <button className="primary" onClick={() => void handleSale()} disabled={busy || product.onHand <= 0}>
+            <button
+              className="primary"
+              onClick={() => void handleSale()}
+              disabled={!owner || busy || product.onHand <= 0}
+            >
               Sale
             </button>
             <button
               className="secondary"
-              onClick={() => setMessage(`${product.name}: ${product.onHand} on hand at ${product.location}.`)}
+              onClick={() =>
+                setMessage(
+                  `${product.name}: ${product.onHand} on hand at ${product.location}.`,
+                )
+              }
             >
               Check stock
             </button>
           </div>
-          {product.onHand <= 0 && <p className="alert-out">Out of stock — sale is blocked until stock is received.</p>}
+          {product.onHand <= 0 && (
+            <p className="alert-out">
+              Out of stock — sale is blocked until stock is received.
+            </p>
+          )}
         </div>
       )}
     </div>

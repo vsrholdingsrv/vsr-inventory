@@ -46,20 +46,22 @@ export function reportsRouter(pool: Pool): Router {
         }
         if (user.role === 'manager') {
           // Managers only ever report on their own store.
-          storeId = user.storeId;
+          storeId = rawStoreId || user.storeIds?.[0] || user.storeId || null;
         }
 
         const toRaw = typeof req.query.to === 'string' ? req.query.to : null;
         const fromRaw =
           typeof req.query.from === 'string' ? req.query.from : null;
-        if ((toRaw && !DATE_RE.test(toRaw)) || (fromRaw && !DATE_RE.test(fromRaw))) {
+        if (
+          (toRaw && !DATE_RE.test(toRaw)) ||
+          (fromRaw && !DATE_RE.test(fromRaw))
+        ) {
           res.status(400).json({ error: 'Dates must be YYYY-MM-DD' });
           return;
         }
         const to = toRaw ?? isoDate(new Date());
         const from =
-          fromRaw ??
-          isoDate(new Date(Date.now() - 29 * 24 * 60 * 60 * 1000));
+          fromRaw ?? isoDate(new Date(Date.now() - 29 * 24 * 60 * 60 * 1000));
         if (from > to) {
           res.status(400).json({ error: 'from must be on or before to' });
           return;

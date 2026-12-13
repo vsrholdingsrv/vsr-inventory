@@ -92,10 +92,16 @@ async function classify(
   pool: Pool,
   storeId: string,
   rows: SalesCsvRow[],
-): Promise<{ lines: ClassifiedLine[]; catalogCost: Map<string, number>; shelfPrice: Map<string, number> }> {
+): Promise<{
+  lines: ClassifiedLine[];
+  catalogCost: Map<string, number>;
+  shelfPrice: Map<string, number>;
+}> {
   const [{ rows: catalog }, { rows: stock }, { rows: prices }] =
     await Promise.all([
-      pool.query(`SELECT id, name, barcode, cost_cents, price_cents FROM products`),
+      pool.query(
+        `SELECT id, name, barcode, cost_cents, price_cents FROM products`,
+      ),
       pool.query(
         `SELECT product_id, on_hand FROM store_inventory WHERE store_id = $1::uuid`,
         [storeId],
@@ -106,12 +112,17 @@ async function classify(
       ),
     ]);
   const byBarcode = new Map(catalog.map((p) => [p.barcode as string, p]));
-  const onHand = new Map(stock.map((s) => [s.product_id as string, s.on_hand as number]));
-  const catalogCost = new Map(catalog.map((p) => [p.id as string, p.cost_cents as number]));
+  const onHand = new Map(
+    stock.map((s) => [s.product_id as string, s.on_hand as number]),
+  );
+  const catalogCost = new Map(
+    catalog.map((p) => [p.id as string, p.cost_cents as number]),
+  );
   const shelfPrice = new Map<string, number>(
     catalog.map((p) => [p.id as string, p.price_cents as number]),
   );
-  for (const p of prices) shelfPrice.set(p.product_id as string, p.price_cents as number);
+  for (const p of prices)
+    shelfPrice.set(p.product_id as string, p.price_cents as number);
 
   const remaining = new Map(onHand);
   const lines: ClassifiedLine[] = aggregate(rows).map((row) => {
@@ -159,10 +170,7 @@ function summarize(lines: ClassifiedLine[], shelfPrice: Map<string, number>) {
   // happened even if a line is blocked for stock), else shelf-price
   // estimate on posted lines, flagged as estimated.
   const readable = lines.filter((l) => l.status !== 'invalid');
-  const fileTotal = readable.reduce(
-    (s, l) => s + (l.lineTotalCents ?? 0),
-    0,
-  );
+  const fileTotal = readable.reduce((s, l) => s + (l.lineTotalCents ?? 0), 0);
   const hasFileTotals = readable.some((l) => l.lineTotalCents !== null);
   const estimatedTotal = posted.reduce(
     (s, l) => s + l.qty * (shelfPrice.get(l.productId ?? '') ?? 0),
@@ -193,193 +201,236 @@ export function importsRouter(pool: Pool): Router {
   }
 
   /** Preview: parse + classify. Posts nothing. */
-  router.post('/sales/preview', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const parsed = previewSchema.safeParse(req.body);
-      if (!parsed.success) {
-        res.status(400).json({ error: 'Send a store and the CSV file contents' });
-        return;
-      }
-      const { storeId, csvText, mapping } = parsed.data;
-      const result = parseSalesCsv(csvText, mapping as Partial<ColumnMapping>);
-      if (result.fatal) {
+  router.post(
+    '/sales/preview',
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const parsed = previewSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res
+            .status(400)
+            .json({ error: 'Send a store and the CSV file contents' });
+          return;
+        }
+        const { storeId, csvText, mapping } = parsed.data;
+        const result = parseSalesCsv(
+          csvText,
+          mapping as Partial<ColumnMapping>,
+        );
+        if (result.fatal) {
+          res.json({
+            fatal: result.fatal,
+            headers: result.headers,
+            mapping: result.mapping,
+            lines: [],
+            duplicateFile: null,
+          });
+          return;
+        }
+        const { lines, shelfPrice } = await classify(
+          pool,
+          storeId,
+          result.rows,
+        );
+        const duplicate = await duplicateOf(storeId, csvText);
         res.json({
-          fatal: result.fatal,
+          fatal: null,
           headers: result.headers,
           mapping: result.mapping,
-          lines: [],
-          duplicateFile: null,
+          lines,
+          summary: summarize(lines, shelfPrice),
+          duplicateFile: duplicate
+            ? { filename: duplicate.filename, createdAt: duplicate.created_at }
+            : null,
         });
-        return;
+      } catch (err) {
+        next(err);
       }
-      const { lines, shelfPrice } = await classify(pool, storeId, result.rows);
-      const duplicate = await duplicateOf(storeId, csvText);
-      res.json({
-        fatal: null,
-        headers: result.headers,
-        mapping: result.mapping,
-        lines,
-        summary: summarize(lines, shelfPrice),
-        duplicateFile: duplicate
-          ? { filename: duplicate.filename, createdAt: duplicate.created_at }
-          : null,
-      });
-    } catch (err) {
-      next(err);
-    }
-  });
+    },
+  );
 
   /** Confirm: post the import. Same file twice for a store is refused. */
-  router.post('/sales', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const parsed = confirmSchema.safeParse(req.body);
-      if (!parsed.success) {
-        res.status(400).json({ error: 'Send a store, filename and the CSV file contents' });
-        return;
-      }
-      const { storeId, filename, csvText, mapping } = parsed.data;
-      const result = parseSalesCsv(csvText, mapping as Partial<ColumnMapping>);
-      if (result.fatal) {
-        res.status(400).json({ error: result.fatal });
-        return;
-      }
-      const duplicate = await duplicateOf(storeId, csvText);
-      if (duplicate) {
-        res.status(409).json({
-          error: `This exact file was already imported for this store (${duplicate.filename}, ${new Date(duplicate.created_at).toLocaleDateString('en-US')}). Importing it again would double-deduct stock.`,
-        });
-        return;
-      }
-      const { lines, catalogCost, shelfPrice } = await classify(pool, storeId, result.rows);
-      const summary = summarize(lines, shelfPrice);
-      if (summary.postedCount === 0) {
-        res.status(400).json({
-          error:
-            'Nothing in this file can post — every line is unmatched, invalid, or over on-hand stock. Fix the catalog/stock first, then import.',
-          lines,
-          summary,
-        });
-        return;
-      }
-
-      // Transaction on the injected pool (not the module pool) so the
-      // whole confirm path is testable with a fake pool.
-      const client = await pool.connect();
-      let importId: string;
+  router.post(
+    '/sales',
+    async (req: Request, res: Response, next: NextFunction) => {
       try {
-        await client.query('BEGIN');
-        importId = await (async () => {
-        const { rows: imports } = await client.query(
-          `INSERT INTO sales_imports
+        const parsed = confirmSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res
+            .status(400)
+            .json({
+              error: 'Send a store, filename and the CSV file contents',
+            });
+          return;
+        }
+        const { storeId, filename, csvText, mapping } = parsed.data;
+        const result = parseSalesCsv(
+          csvText,
+          mapping as Partial<ColumnMapping>,
+        );
+        if (result.fatal) {
+          res.status(400).json({ error: result.fatal });
+          return;
+        }
+        const duplicate = await duplicateOf(storeId, csvText);
+        if (duplicate) {
+          res.status(409).json({
+            error: `This exact file was already imported for this store (${duplicate.filename}, ${new Date(duplicate.created_at).toLocaleDateString('en-US')}). Importing it again would double-deduct stock.`,
+          });
+          return;
+        }
+        const { lines, catalogCost, shelfPrice } = await classify(
+          pool,
+          storeId,
+          result.rows,
+        );
+        const summary = summarize(lines, shelfPrice);
+        if (summary.postedCount === 0) {
+          res.status(400).json({
+            error:
+              'Nothing in this file can post — every line is unmatched, invalid, or over on-hand stock. Fix the catalog/stock first, then import.',
+            lines,
+            summary,
+          });
+          return;
+        }
+
+        // Transaction on the injected pool (not the module pool) so the
+        // whole confirm path is testable with a fake pool.
+        const client = await pool.connect();
+        let importId: string;
+        try {
+          await client.query('BEGIN');
+          importId = await (async () => {
+            const { rows: imports } = await client.query(
+              `INSERT INTO sales_imports
              (store_id, filename, file_hash, row_count, posted_count,
               blocked_count, total_units, total_cents, revenue_estimated, created_by)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
            RETURNING id`,
-          [
-            storeId,
-            filename,
-            fileHash(csvText),
-            summary.rowCount,
-            summary.postedCount,
-            summary.blockedCount,
-            summary.totalUnits,
-            summary.totalCents,
-            summary.revenueEstimated,
-            req.user?.id ?? null,
-          ],
-        );
-        const id = imports[0].id as string;
+              [
+                storeId,
+                filename,
+                fileHash(csvText),
+                summary.rowCount,
+                summary.postedCount,
+                summary.blockedCount,
+                summary.totalUnits,
+                summary.totalCents,
+                summary.revenueEstimated,
+                req.user?.id ?? null,
+              ],
+            );
+            const id = imports[0].id as string;
 
-        // Revenue row so reports/daily close see the imported sales,
-        // labeled by source. Transaction id is the import id: a replay
-        // can never double-post.
-        await client.query(
-          `INSERT INTO pos_transactions
+            // Revenue row so reports/daily close see the imported sales,
+            // labeled by source. Transaction id is the import id: a replay
+            // can never double-post.
+            await client.query(
+              `INSERT INTO pos_transactions
              (transaction_id, store_id, total_cents, source)
            VALUES ($1, $2, $3, 'csv-import')
            ON CONFLICT (transaction_id) DO NOTHING`,
-          [`csv:${id}`, storeId, summary.totalCents],
-        );
+              [`csv:${id}`, storeId, summary.totalCents],
+            );
 
-        for (const line of lines) {
-          await client.query(
-            `INSERT INTO sales_import_lines
+            for (const line of [...lines].sort((a, b) =>
+              (a.productId ?? '').localeCompare(b.productId ?? ''),
+            )) {
+              await client.query(
+                `INSERT INTO sales_import_lines
                (import_id, product_id, barcode, name, qty,
                 unit_price_cents, line_total_cents, status, detail)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-            [
-              id,
-              line.productId,
-              line.barcode || null,
-              line.name || line.productName,
-              line.qty,
-              line.unitPriceCents,
-              line.lineTotalCents,
-              line.status,
-              line.detail,
-            ],
-          );
-          if (line.status === 'posted' && line.productId) {
-            await client.query(
-              `INSERT INTO movements (store_id, product_id, type, qty_delta, cost_cents, note)
-               VALUES ($1, $2, 'sale', $3, $4, $5)`,
-              [
-                storeId,
-                line.productId,
-                -line.qty,
-                catalogCost.get(line.productId) ?? null,
-                `CSV import ${filename}`,
-              ],
-            );
-          } else if (line.status === 'unmatched' || line.status === 'insufficient_stock') {
-            await client.query(
-              `INSERT INTO pos_events (transaction_id, store_id, product_id, upc, event_type, detail)
+                [
+                  id,
+                  line.productId,
+                  line.barcode || null,
+                  line.name || line.productName,
+                  line.qty,
+                  line.unitPriceCents,
+                  line.lineTotalCents,
+                  line.status,
+                  line.detail,
+                ],
+              );
+              if (line.status === 'posted' && line.productId) {
+                await client.query(
+                  `INSERT INTO movements (store_id, product_id, type, qty_delta, cost_cents, note, revenue_cents, source)
+               VALUES ($1, $2, 'sale', $3, $4, $5, $6, 'csv-summary')`,
+                  [
+                    storeId,
+                    line.productId,
+                    -line.qty,
+                    catalogCost.get(line.productId) ?? null,
+                    `CSV import ${filename}`,
+                    line.lineTotalCents ??
+                      line.qty *
+                        (line.unitPriceCents ??
+                          shelfPrice.get(line.productId) ??
+                          0),
+                  ],
+                );
+              } else if (
+                line.status === 'unmatched' ||
+                line.status === 'insufficient_stock'
+              ) {
+                await client.query(
+                  `INSERT INTO pos_events (transaction_id, store_id, product_id, upc, event_type, detail)
                VALUES ($1, $2, $3, $4, $5, $6)`,
-              [
-                `csv:${id}`,
-                storeId,
-                line.productId,
-                line.barcode,
-                line.status,
-                JSON.stringify({ detail: line.detail, qty: line.qty, filename }),
-              ],
-            );
-          }
+                  [
+                    `csv:${id}`,
+                    storeId,
+                    line.productId,
+                    line.barcode,
+                    line.status,
+                    JSON.stringify({
+                      detail: line.detail,
+                      qty: line.qty,
+                      filename,
+                    }),
+                  ],
+                );
+              }
+            }
+            return id;
+          })();
+          await client.query('COMMIT');
+        } catch (err) {
+          await client.query('ROLLBACK').catch(() => undefined);
+          throw err;
+        } finally {
+          client.release();
         }
-        return id;
-        })();
-        await client.query('COMMIT');
-      } catch (err) {
-        await client.query('ROLLBACK').catch(() => undefined);
-        throw err;
-      } finally {
-        client.release();
-      }
 
-      await logAudit(pool, {
-        user: req.user,
-        action: 'sales_import.confirmed',
-        detail: `Imported ${filename}: ${summary.postedCount} lines posted, ${summary.blockedCount} blocked, ${summary.totalUnits} units`,
-        storeId,
-      });
-      res.status(201).json({ id: importId, lines, summary });
-    } catch (err) {
-      if (isPgUniqueViolation(err)) {
-        res.status(409).json({
-          error: 'This exact file was already imported for this store.',
+        await logAudit(pool, {
+          user: req.user,
+          action: 'sales_import.confirmed',
+          detail: `Imported ${filename}: ${summary.postedCount} lines posted, ${summary.blockedCount} blocked, ${summary.totalUnits} units`,
+          storeId,
         });
-        return;
+        res.status(201).json({ id: importId, lines, summary });
+      } catch (err) {
+        if (isPgUniqueViolation(err)) {
+          res.status(409).json({
+            error: 'This exact file was already imported for this store.',
+          });
+          return;
+        }
+        next(err);
       }
-      next(err);
-    }
-  });
+    },
+  );
 
   /** Past imports for a store (newest first). */
-  router.get('/sales', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const storeId = typeof req.query.storeId === 'string' ? req.query.storeId : null;
-      const { rows } = await pool.query(
-        `SELECT i.id, i.store_id, s.name AS store_name, i.filename, i.status,
+  router.get(
+    '/sales',
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const storeId =
+          typeof req.query.storeId === 'string' ? req.query.storeId : null;
+        const { rows } = await pool.query(
+          `SELECT i.id, i.store_id, s.name AS store_name, i.filename, i.status,
                 i.row_count, i.posted_count, i.blocked_count, i.total_units,
                 i.total_cents, i.revenue_estimated, i.created_at
            FROM sales_imports i
@@ -387,28 +438,29 @@ export function importsRouter(pool: Pool): Router {
           ${storeId ? 'WHERE i.store_id = $1::uuid' : ''}
           ORDER BY i.created_at DESC
           LIMIT 50`,
-        storeId ? [storeId] : [],
-      );
-      res.json(
-        rows.map((r) => ({
-          id: r.id,
-          storeId: r.store_id,
-          storeName: r.store_name,
-          filename: r.filename,
-          status: r.status,
-          rowCount: r.row_count,
-          postedCount: r.posted_count,
-          blockedCount: r.blocked_count,
-          totalUnits: r.total_units,
-          totalCents: r.total_cents,
-          revenueEstimated: r.revenue_estimated,
-          createdAt: r.created_at,
-        })),
-      );
-    } catch (err) {
-      next(err);
-    }
-  });
+          storeId ? [storeId] : [],
+        );
+        res.json(
+          rows.map((r) => ({
+            id: r.id,
+            storeId: r.store_id,
+            storeName: r.store_name,
+            filename: r.filename,
+            status: r.status,
+            rowCount: r.row_count,
+            postedCount: r.posted_count,
+            blockedCount: r.blocked_count,
+            totalUnits: r.total_units,
+            totalCents: r.total_cents,
+            revenueEstimated: r.revenue_estimated,
+            createdAt: r.created_at,
+          })),
+        );
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
 
   return router;
 }

@@ -1,6 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { createWorker, PSM } from 'tesseract.js';
 import {
+  getProducts,
+  type Product,
   createManualInvoice,
   getSampleInvoice,
   postInvoiceDraft,
@@ -24,7 +26,9 @@ import {
  * exactly at 1600px (proven by every direct probe), so the extra pixels
  * bought nothing.
  */
-async function preprocessImage(file: File): Promise<{ blob: Blob; width: number; height: number }> {
+async function preprocessImage(
+  file: File,
+): Promise<{ blob: Blob; width: number; height: number }> {
   const url = URL.createObjectURL(file);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -45,7 +49,9 @@ async function preprocessImage(file: File): Promise<{ blob: Blob; width: number;
     // Luminance histogram for contrast stretch (1st–99th percentile).
     const hist = new Array<number>(256).fill(0);
     for (let i = 0; i < px.length; i += 4) {
-      const g = Math.round(0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]);
+      const g = Math.round(
+        0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2],
+      );
       hist[g]++;
     }
     const total = px.length / 4;
@@ -55,7 +61,8 @@ async function preprocessImage(file: File): Promise<{ blob: Blob; width: number;
     let hi = 255;
     acc = 0;
     while (hi > 0 && acc < total * 0.01) acc += hist[hi--];
-    if (hi <= lo) return { blob: file, width: canvas.width, height: canvas.height };
+    if (hi <= lo)
+      return { blob: file, width: canvas.width, height: canvas.height };
     const range = hi - lo;
     for (let i = 0; i < px.length; i += 4) {
       const g = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
@@ -91,7 +98,8 @@ function groupWordsIntoRows(tsv: string, imageHeight: number): string[] {
     const left = Number(c[6]);
     const top = Number(c[7]);
     const h = Number(c[9]);
-    if (!Number.isFinite(left) || !Number.isFinite(top) || !Number.isFinite(h)) continue;
+    if (!Number.isFinite(left) || !Number.isFinite(top) || !Number.isFinite(h))
+      continue;
     const yc = top + h / 2;
     let g = rows.find((r) => Math.abs(r.yc - yc) <= tol);
     if (!g) {
@@ -113,6 +121,12 @@ function groupWordsIntoRows(tsv: string, imageHeight: number): string[] {
 }
 
 export default function InvoiceScan() {
+  const [catalog, setCatalog] = useState<Product[]>([]);
+  useEffect(() => {
+    void getProducts()
+      .then(setCatalog)
+      .catch(() => {});
+  }, []);
   const [draft, setDraft] = useState<InvoiceDraft | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -125,7 +139,9 @@ export default function InvoiceScan() {
 
   async function handlePaste() {
     if (pasteText.trim().length < 20) {
-      setError('Paste the invoice text first — open the photo in Photos, select the text, copy it, and paste it here.');
+      setError(
+        'Paste the invoice text first — open the photo in Photos, select the text, copy it, and paste it here.',
+      );
       return;
     }
     setBusy(true);
@@ -133,10 +149,16 @@ export default function InvoiceScan() {
     setMessage(null);
     try {
       setDraft(await scanInvoiceText(pasteText));
-      setMessage('Draft created from the pasted text — review each line before posting.');
+      setMessage(
+        'Draft created from the pasted text — review each line before posting.',
+      );
       setShowPaste(false);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not read any invoice lines from that text.');
+      setError(
+        e instanceof Error
+          ? e.message
+          : 'Could not read any invoice lines from that text.',
+      );
     } finally {
       setBusy(false);
     }
@@ -167,11 +189,19 @@ export default function InvoiceScan() {
     setError(null);
     setMessage(null);
     try {
-      setDraft(await createManualInvoice(manualSupplier.trim(), manualInvoiceNo.trim(), lines));
+      setDraft(
+        await createManualInvoice(
+          manualSupplier.trim(),
+          manualInvoiceNo.trim(),
+          lines,
+        ),
+      );
       setMessage('Manual draft created — review each line before posting.');
       setShowManual(false);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not create the manual draft.');
+      setError(
+        e instanceof Error ? e.message : 'Could not create the manual draft.',
+      );
     } finally {
       setBusy(false);
     }
@@ -186,7 +216,9 @@ export default function InvoiceScan() {
    */
   async function handleFile(file: File) {
     if (!file.type.startsWith('image/')) {
-      setError('That file is not a photo. Take a photo or pick an image of the invoice.');
+      setError(
+        'That file is not a photo. Take a photo or pick an image of the invoice.',
+      );
       return;
     }
     setBusy(true);
@@ -200,8 +232,13 @@ export default function InvoiceScan() {
       setOcrStatus('Reading the invoice photo…');
       worker = await createWorker('eng', undefined, {
         logger: (m) => {
-          if (m.status === 'recognizing text' && typeof m.progress === 'number') {
-            setOcrStatus(`Reading the invoice photo… ${Math.round(m.progress * 100)}%`);
+          if (
+            m.status === 'recognizing text' &&
+            typeof m.progress === 'number'
+          ) {
+            setOcrStatus(
+              `Reading the invoice photo… ${Math.round(m.progress * 100)}%`,
+            );
           }
         },
       });
@@ -212,7 +249,11 @@ export default function InvoiceScan() {
       // Ask for TSV too: word positions let the server rebuild each table
       // row from words sharing a vertical band, instead of trusting the
       // reader's line order (which splits one row across several lines).
-      const { data } = await worker.recognize(clean.blob, {}, { text: true, tsv: true });
+      const { data } = await worker.recognize(
+        clean.blob,
+        {},
+        { text: true, tsv: true },
+      );
       const text = data.text ?? '';
       setOcrText(text);
       if (text.trim().length < 20) {
@@ -225,12 +266,19 @@ export default function InvoiceScan() {
           ? groupWordsIntoRows(data.tsv, clean.height)
           : [];
       setOcrStatus('Matching lines to the catalog…');
-      const created = await scanInvoice(clean.blob, undefined, text, rows.length ? rows : undefined);
+      const created = await scanInvoice(
+        clean.blob,
+        undefined,
+        text,
+        rows.length ? rows : undefined,
+      );
       setDraft(created);
       // Show the text the server's reader actually used — not the phone's
       // own read, which is only the fallback.
       if (created.rawText) setOcrText(created.rawText);
-      setMessage('Draft created from your photo — review each line before posting.');
+      setMessage(
+        'Draft created from your photo — review each line before posting.',
+      );
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Invoice scan failed.');
     } finally {
@@ -253,7 +301,9 @@ export default function InvoiceScan() {
     try {
       setDraft(await getSampleInvoice());
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not load the sample invoice.');
+      setError(
+        e instanceof Error ? e.message : 'Could not load the sample invoice.',
+      );
     } finally {
       setBusy(false);
     }
@@ -261,7 +311,12 @@ export default function InvoiceScan() {
 
   function updateLine(id: string, patch: Partial<InvoiceLine>) {
     setDraft((d) =>
-      d ? { ...d, lines: d.lines.map((l) => (l.id === id ? { ...l, ...patch } : l)) } : d,
+      d
+        ? {
+            ...d,
+            lines: d.lines.map((l) => (l.id === id ? { ...l, ...patch } : l)),
+          }
+        : d,
     );
   }
 
@@ -269,14 +324,18 @@ export default function InvoiceScan() {
     if (!draft) return;
     const confirmed = draft.lines.filter((l) => l.confirmed);
     if (confirmed.length === 0) {
-      setError('Confirm at least one line before posting. Unconfirmed lines are never posted.');
+      setError(
+        'Confirm at least one line before posting. Unconfirmed lines are never posted.',
+      );
       return;
     }
     setBusy(true);
     setError(null);
     try {
       const movements = await postInvoiceDraft(draft.id, draft.lines);
-      setMessage(`Posted ${movements.length} confirmed line(s) to the ledger as receives.`);
+      setMessage(
+        `Posted ${movements.length} confirmed line(s) to the ledger as receives.`,
+      );
       setDraft(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Posting failed.');
@@ -293,11 +352,14 @@ export default function InvoiceScan() {
           Photograph or upload a supplier invoice. The photo is sent to the
           server and read there, and the lines become a draft — nothing posts
           until you review and confirm each line. For the best read, lay the
-          invoice flat, fill the frame with it, and use good light — a folded
-          or angled photo misreads quantities and prices.
+          invoice flat, fill the frame with it, and use good light — a folded or
+          angled photo misreads quantities and prices.
         </p>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <label className="primary" style={{ cursor: 'pointer', padding: '9px 14px', borderRadius: 6 }}>
+          <label
+            className="primary"
+            style={{ cursor: 'pointer', padding: '9px 14px', borderRadius: 6 }}
+          >
             Take photo
             <input
               type="file"
@@ -311,7 +373,10 @@ export default function InvoiceScan() {
               }}
             />
           </label>
-          <label className="secondary" style={{ cursor: 'pointer', padding: '9px 14px', borderRadius: 6 }}>
+          <label
+            className="secondary"
+            style={{ cursor: 'pointer', padding: '9px 14px', borderRadius: 6 }}
+          >
             Choose file / Photo Library
             <input
               type="file"
@@ -324,18 +389,36 @@ export default function InvoiceScan() {
               }}
             />
           </label>
-          <button className="secondary" onClick={() => void handleSample()} disabled={busy}>
+          <button
+            className="secondary"
+            onClick={() => void handleSample()}
+            disabled={busy}
+          >
             Load sample invoice
           </button>
-          <button className="secondary" onClick={() => setShowManual((v) => !v)} disabled={busy}>
+          <button
+            className="secondary"
+            onClick={() => setShowManual((v) => !v)}
+            disabled={busy}
+          >
             {showManual ? 'Hide manual entry' : 'Enter lines manually'}
           </button>
-          <button className="secondary" onClick={() => setShowPaste((v) => !v)} disabled={busy}>
+          <button
+            className="secondary"
+            onClick={() => setShowPaste((v) => !v)}
+            disabled={busy}
+          >
             {showPaste ? 'Hide paste text' : 'Paste invoice text'}
           </button>
         </div>
         {showPaste && (
-          <div style={{ marginTop: 12, borderTop: '1px solid #ddd', paddingTop: 12 }}>
+          <div
+            style={{
+              marginTop: 12,
+              borderTop: '1px solid #ddd',
+              paddingTop: 12,
+            }}
+          >
             <p className="muted">
               Your iPhone reads invoices far better than this app's built-in
               reader. Open the photo in Photos, press and hold the text to
@@ -349,20 +432,37 @@ export default function InvoiceScan() {
               style={{ width: '100%', boxSizing: 'border-box' }}
             />
             <div style={{ marginTop: 8 }}>
-              <button className="primary" onClick={() => void handlePaste()} disabled={busy}>
+              <button
+                className="primary"
+                onClick={() => void handlePaste()}
+                disabled={busy}
+              >
                 Create draft from pasted text
               </button>
             </div>
           </div>
         )}
         {showManual && (
-          <div style={{ marginTop: 12, borderTop: '1px solid #ddd', paddingTop: 12 }}>
+          <div
+            style={{
+              marginTop: 12,
+              borderTop: '1px solid #ddd',
+              paddingTop: 12,
+            }}
+          >
             <p className="muted">
               Use this when the photo cannot be read. Type the lines from the
               invoice — they become a draft, same as a scan, and nothing posts
               until you confirm each line.
             </p>
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
+            <div
+              style={{
+                display: 'flex',
+                gap: 8,
+                flexWrap: 'wrap',
+                marginBottom: 8,
+              }}
+            >
               <input
                 type="text"
                 placeholder="Supplier, e.g. Red Bull Distribution"
@@ -379,14 +479,19 @@ export default function InvoiceScan() {
               />
             </div>
             {manualLines.map((l, idx) => (
-              <div key={idx} style={{ display: 'flex', gap: 8, marginBottom: 6 }}>
+              <div
+                key={idx}
+                style={{ display: 'flex', gap: 8, marginBottom: 6 }}
+              >
                 <input
                   type="text"
                   placeholder="Product name"
                   value={l.name}
                   onChange={(e) =>
                     setManualLines((rows) =>
-                      rows.map((r, i) => (i === idx ? { ...r, name: e.target.value } : r)),
+                      rows.map((r, i) =>
+                        i === idx ? { ...r, name: e.target.value } : r,
+                      ),
                     )
                   }
                   style={{ flex: '2 1 160px' }}
@@ -398,7 +503,9 @@ export default function InvoiceScan() {
                   value={l.qty}
                   onChange={(e) =>
                     setManualLines((rows) =>
-                      rows.map((r, i) => (i === idx ? { ...r, qty: e.target.value } : r)),
+                      rows.map((r, i) =>
+                        i === idx ? { ...r, qty: e.target.value } : r,
+                      ),
                     )
                   }
                   style={{ width: 90 }}
@@ -411,7 +518,9 @@ export default function InvoiceScan() {
                   value={l.cost}
                   onChange={(e) =>
                     setManualLines((rows) =>
-                      rows.map((r, i) => (i === idx ? { ...r, cost: e.target.value } : r)),
+                      rows.map((r, i) =>
+                        i === idx ? { ...r, cost: e.target.value } : r,
+                      ),
                     )
                   }
                   style={{ width: 110 }}
@@ -421,11 +530,20 @@ export default function InvoiceScan() {
             <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
               <button
                 className="secondary"
-                onClick={() => setManualLines((rows) => [...rows, { name: '', qty: '', cost: '' }])}
+                onClick={() =>
+                  setManualLines((rows) => [
+                    ...rows,
+                    { name: '', qty: '', cost: '' },
+                  ])
+                }
               >
                 + Add line
               </button>
-              <button className="primary" onClick={() => void handleManual()} disabled={busy}>
+              <button
+                className="primary"
+                onClick={() => void handleManual()}
+                disabled={busy}
+              >
                 Create draft from these lines
               </button>
             </div>
@@ -439,12 +557,14 @@ export default function InvoiceScan() {
             <summary>What was read from the photo</summary>
             {draft?.reader === 'phone' && (
               <p className="error" style={{ marginTop: 8 }}>
-                This was read on your phone, not by the cloud reader — the
-                photo could not be read on the server, so check every line
-                carefully before posting.
+                This was read on your phone, not by the cloud reader — the photo
+                could not be read on the server, so check every line carefully
+                before posting.
               </p>
             )}
-            <pre style={{ whiteSpace: 'pre-wrap', fontSize: 12 }}>{ocrText}</pre>
+            <pre style={{ whiteSpace: 'pre-wrap', fontSize: 12 }}>
+              {ocrText}
+            </pre>
           </details>
         )}
       </div>
@@ -467,8 +587,8 @@ export default function InvoiceScan() {
           )}
           {draft.reconciliation && !draft.reconciliation.matches && (
             <p className="error">
-              These lines do not add up to the invoice totals — check every
-              line before posting. Lines total $
+              These lines do not add up to the invoice totals — check every line
+              before posting. Lines total $
               {(draft.reconciliation.linesTotalCents / 100).toFixed(2)} for{' '}
               {draft.reconciliation.linesUnits} units
               {draft.reconciliation.expectedTotalCents !== null &&
@@ -499,8 +619,14 @@ export default function InvoiceScan() {
                         type="checkbox"
                         checked={l.confirmed}
                         disabled={!matched}
-                        title={matched ? 'Confirm this line' : 'Unmatched lines cannot be confirmed or posted'}
-                        onChange={(e) => updateLine(l.id, { confirmed: e.target.checked })}
+                        title={
+                          matched
+                            ? 'Confirm this line'
+                            : 'Unmatched lines cannot be confirmed or posted'
+                        }
+                        onChange={(e) =>
+                          updateLine(l.id, { confirmed: e.target.checked })
+                        }
                         aria-label={`Confirm line ${l.description}`}
                       />
                     </td>
@@ -514,7 +640,9 @@ export default function InvoiceScan() {
                         min={0}
                         value={l.qty}
                         style={{ width: 70 }}
-                        onChange={(e) => updateLine(l.id, { qty: Number(e.target.value) })}
+                        onChange={(e) =>
+                          updateLine(l.id, { qty: Number(e.target.value) })
+                        }
                       />
                     </td>
                     <td>
@@ -524,23 +652,38 @@ export default function InvoiceScan() {
                         step={0.01}
                         value={l.cost}
                         style={{ width: 80 }}
-                        onChange={(e) => updateLine(l.id, { cost: Number(e.target.value) })}
+                        onChange={(e) =>
+                          updateLine(l.id, { cost: Number(e.target.value) })
+                        }
                       />
                     </td>
+                    <td>{l.supplier}</td>
                     <td>
-                      <input
-                        type="text"
-                        value={l.supplier}
-                        style={{ width: 120 }}
-                        onChange={(e) => updateLine(l.id, { supplier: e.target.value })}
-                      />
-                    </td>
-                    <td>
-                      {matched ? (
-                        <span className="badge new">{l.matchedProductName ?? 'Matched'}</span>
-                      ) : (
-                        <span className="badge no-match">NO MATCH — ADD OR SKIP</span>
-                      )}
+                      {
+                        <label>
+                          Match product
+                          <select
+                            value={l.matchedProductId ?? ''}
+                            onChange={(e) => {
+                              const p = catalog.find(
+                                (p) => p.id === e.target.value,
+                              );
+                              updateLine(l.id, {
+                                matchedProductId: p?.id,
+                                matchedProductName: p?.name,
+                                confirmed: false,
+                              });
+                            }}
+                          >
+                            <option value="">Choose product or skip</option>
+                            {catalog.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.name} · {p.barcode}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      }
                     </td>
                   </tr>
                 );
@@ -548,12 +691,15 @@ export default function InvoiceScan() {
             </tbody>
           </table>
           <p className="muted">
-            Unmatched lines are flagged NO MATCH — ADD OR SKIP: they cannot be
-            confirmed or posted (the checkbox is disabled). Add the product to
-            the catalog first, then re-scan, or leave them unchecked and they
-            will not post.
+            Choose a matching product for unmatched lines, then check each line
+            you want to confirm. Leave lines unchecked to skip them. New
+            products must be stocked at this store before they can be selected.
           </p>
-          <button className="primary" onClick={() => void handlePost()} disabled={busy}>
+          <button
+            className="primary"
+            onClick={() => void handlePost()}
+            disabled={busy}
+          >
             {busy ? 'Posting…' : 'Post confirmed lines only'}
           </button>
         </div>

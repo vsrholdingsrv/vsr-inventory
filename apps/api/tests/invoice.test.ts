@@ -11,23 +11,52 @@ import {
 } from '../src/invoice';
 
 const CATALOG = [
-  { id: 'p-water', name: 'Bottled Water 16.9oz', barcode: '085239010202', costCents: 45 },
-  { id: 'p-coke', name: 'Coca-Cola 20oz', barcode: '049000050103', costCents: 110 },
-  { id: 'p-gatorade', name: 'Gatorade Cool Blue 20oz', barcode: '052000032137', costCents: 120 },
-  { id: 'p-doritos', name: 'Doritos Nacho Cheese 2.75oz', barcode: '028400090516', costCents: 135 },
-  { id: 'p-snickers', name: 'Snickers Bar 1.86oz', barcode: '040000001017', costCents: 95 },
+  {
+    id: 'p-water',
+    name: 'Bottled Water 16.9oz',
+    barcode: '085239010202',
+    costCents: 45,
+  },
+  {
+    id: 'p-coke',
+    name: 'Coca-Cola 20oz',
+    barcode: '049000050103',
+    costCents: 110,
+  },
+  {
+    id: 'p-gatorade',
+    name: 'Gatorade Cool Blue 20oz',
+    barcode: '052000032137',
+    costCents: 120,
+  },
+  {
+    id: 'p-doritos',
+    name: 'Doritos Nacho Cheese 2.75oz',
+    barcode: '028400090516',
+    costCents: 135,
+  },
+  {
+    id: 'p-snickers',
+    name: 'Snickers Bar 1.86oz',
+    barcode: '040000001017',
+    costCents: 95,
+  },
 ];
 
 async function sampleDraft() {
   const extracted = await new SampleInvoiceProvider().extract();
   const matched = matchInvoiceLines(extracted.lines, CATALOG);
-  return { extracted, matched, draft: createDraft({
-    id: 'inv-1',
-    storeId: 'store-001',
-    supplier: extracted.supplier,
-    invoiceNumber: extracted.invoiceNumber,
-    lines: matched,
-  }) };
+  return {
+    extracted,
+    matched,
+    draft: createDraft({
+      id: 'inv-1',
+      storeId: 'store-001',
+      supplier: extracted.supplier,
+      invoiceNumber: extracted.invoiceNumber,
+      lines: matched,
+    }),
+  };
 }
 
 describe('SampleInvoiceProvider', () => {
@@ -159,13 +188,17 @@ describe('parseOcrText — real Red Bull invoice (0.1.5)', () => {
       '611269716467',
     ]);
     // Unit cost = line total / units: 80.78/48 = $1.68, 53.11/24 = $2.21.
-    expect(inv.lines.map((l) => l.unitCostCents)).toEqual([168, 221, 221, 221, 221, 221]);
+    expect(inv.lines.map((l) => l.unitCostCents)).toEqual([
+      168, 221, 221, 221, 221, 221,
+    ]);
     expect(inv.lines.reduce((s, l) => s + l.qty, 0)).toBe(192);
     expect(inv.supplier).not.toBe('Core-Mark');
   });
 
   it('throws instead of returning sample data when no lines are readable', () => {
-    expect(() => parseOcrText('Hello world\nnothing here')).toThrow(/No invoice lines/);
+    expect(() => parseOcrText('Hello world\nnothing here')).toThrow(
+      /No invoice lines/,
+    );
   });
 });
 
@@ -205,7 +238,9 @@ describe('parseOcrText — messy OCR (0.1.6)', () => {
   });
 
   it('still throws on text with no readable rows', () => {
-    expect(() => parseOcrText('Red Bull Distribution\nInvoice 123\nThank you')).toThrow(/No invoice lines/);
+    expect(() =>
+      parseOcrText('Red Bull Distribution\nInvoice 123\nThank you'),
+    ).toThrow(/No invoice lines/);
   });
 });
 
@@ -214,10 +249,9 @@ describe('parseOcrText — junk rejection + reconciliation (0.1.8)', () => {
     // The exact failure from the user's screenshot: one junk line, qty 8 @ $58.25.
     expect(() =>
       parseOcrText(
-        [
-          'ae Ra JN: 0',
-          'oo HE A Tamme . Ti Sa an LL 8 $58.25 $0.00',
-        ].join('\n'),
+        ['ae Ra JN: 0', 'oo HE A Tamme . Ti Sa an LL 8 $58.25 $0.00'].join(
+          '\n',
+        ),
       ),
     ).toThrow(/No invoice lines/);
   });
@@ -371,12 +405,13 @@ describe('parseOcrRows — decimal sizes in the name (0.1.14)', () => {
   });
 });
 
-
 describe('invoiceWarnings (accuracy checks)', () => {
   const catalogById = new Map(
     CATALOG.map((c) => [c.id, { name: c.name, costCents: c.costCents }]),
   );
-  const line = (over: Partial<Parameters<typeof invoiceWarnings>[0][number]>) => ({
+  const line = (
+    over: Partial<Parameters<typeof invoiceWarnings>[0][number]>,
+  ) => ({
     name: 'Coca-Cola 20oz',
     qty: 12,
     unitCostCents: 110,
@@ -416,13 +451,23 @@ describe('invoiceWarnings (accuracy checks)', () => {
   });
 
   it('flags a unit cost far from catalog cost, both directions', () => {
-    const up = invoiceWarnings([line({ unitCostCents: 168 })], catalogById, null);
+    const up = invoiceWarnings(
+      [line({ unitCostCents: 168 })],
+      catalogById,
+      null,
+    );
     expect(up).toHaveLength(1);
     expect(up[0]).toContain('+53%');
-    const down = invoiceWarnings([line({ unitCostCents: 60 })], catalogById, null);
+    const down = invoiceWarnings(
+      [line({ unitCostCents: 60 })],
+      catalogById,
+      null,
+    );
     expect(down).toHaveLength(1);
     expect(down[0]).toContain('-45%');
     // A small move is normal pricing, not a warning.
-    expect(invoiceWarnings([line({ unitCostCents: 120 })], catalogById, null)).toEqual([]);
+    expect(
+      invoiceWarnings([line({ unitCostCents: 120 })], catalogById, null),
+    ).toEqual([]);
   });
 });

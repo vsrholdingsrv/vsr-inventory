@@ -52,13 +52,43 @@ export class SampleInvoiceProvider implements OcrProvider {
       supplier: 'Core-Mark',
       invoiceNumber: 'CM-2026-1125-0042',
       lines: [
-        { name: 'Coca-Cola 20oz', barcode: '049000050103', qty: 24, unitCostCents: 110 },
-        { name: 'Gatorade Cool Blue 20oz', barcode: '052000032137', qty: 24, unitCostCents: 120 },
-        { name: 'Doritos Nacho Cheese 2.75oz', barcode: '028400090516', qty: 12, unitCostCents: 135 },
-        { name: 'Snickers Bar 1.86oz', barcode: '040000001017', qty: 24, unitCostCents: 95 },
-        { name: 'Bottled Water 16.9oz', barcode: '085239010202', qty: 48, unitCostCents: 45 },
+        {
+          name: 'Coca-Cola 20oz',
+          barcode: '049000050103',
+          qty: 24,
+          unitCostCents: 110,
+        },
+        {
+          name: 'Gatorade Cool Blue 20oz',
+          barcode: '052000032137',
+          qty: 24,
+          unitCostCents: 120,
+        },
+        {
+          name: 'Doritos Nacho Cheese 2.75oz',
+          barcode: '028400090516',
+          qty: 12,
+          unitCostCents: 135,
+        },
+        {
+          name: 'Snickers Bar 1.86oz',
+          barcode: '040000001017',
+          qty: 24,
+          unitCostCents: 95,
+        },
+        {
+          name: 'Bottled Water 16.9oz',
+          barcode: '085239010202',
+          qty: 48,
+          unitCostCents: 45,
+        },
         // Unknown to the catalog on purpose: exercises the unmatched path.
-        { name: 'Mystery Energy Drink 16oz', barcode: '099999999999', qty: 12, unitCostCents: 150 },
+        {
+          name: 'Mystery Energy Drink 16oz',
+          barcode: '099999999999',
+          qty: 12,
+          unitCostCents: 150,
+        },
       ],
     };
   }
@@ -96,7 +126,9 @@ export function extractInvoiceHeader(text: string): {
   const supplier = /[A-Za-z]{5,}/.test(supplierCandidate)
     ? supplierCandidate
     : 'Unknown supplier';
-  const invoiceMatch = text.match(/invoice[:\s#]*([A-Za-z0-9][A-Za-z0-9-]{4,})/i);
+  const invoiceMatch = text.match(
+    /invoice[:\s#]*([A-Za-z0-9][A-Za-z0-9-]{4,})/i,
+  );
   const invoiceNumber =
     invoiceMatch && /\d{5,}/.test(invoiceMatch[1]) ? invoiceMatch[1] : '';
   return { supplier, invoiceNumber };
@@ -116,14 +148,20 @@ export function extractInvoiceHeader(text: string): {
  * The item code is optional — OCR often drops or garbles it.
  */
 export function parseOcrRows(rows: string[]): InvoiceLineInput[] {
-  const SKIP = /^(totals?|discount|invoice|deposit|tax|total due|units picked|number of sku|cases delivered|units delivered|id\s+qty|route:|load sheet|salesman:|cust#|terms:|po#|for billing|your signature|printed signature)/i;
+  const SKIP =
+    /^(totals?|discount|invoice|deposit|tax|total due|units picked|number of sku|cases delivered|units delivered|id\s+qty|route:|load sheet|salesman:|cust#|terms:|po#|for billing|your signature|printed signature)/i;
   const lines: InvoiceLineInput[] = [];
   for (let i = 0; i < rows.length; i++) {
     const line = rows[i];
     if (SKIP.test(line)) continue;
     // Totals/summary block: these phrases never appear in a real item row,
     // wherever they sit in a merged line — drop the whole line.
-    if (/number of sku|units picked|units delivered|cases delivered|total due|check:|c\. applied|roa:/i.test(line)) continue;
+    if (
+      /number of sku|units picked|units delivered|cases delivered|total due|check:|c\. applied|roa:/i.test(
+        line,
+      )
+    )
+      continue;
     // A bare 12-digit line is a barcode for the previous item, not a line.
     if (/^\d{12}$/.test(line)) continue;
 
@@ -132,9 +170,9 @@ export function parseOcrRows(rows: string[]): InvoiceLineInput[] {
     // least 2 money values, qty 1–999, and a unit cost between $0.05 and
     // $200. Rows failing these are dropped — a wrong draft line is worse
     // than no draft line, and the draft is review-only either way.
-    const moneys = [...line.matchAll(/(\d{1,3}(?:,\d{3})*\.\d{2})(?![A-Za-z])/g)].map((m) =>
-      Number(m[1].replace(/,/g, '')),
-    );
+    const moneys = [
+      ...line.matchAll(/(\d{1,3}(?:,\d{3})*\.\d{2})(?![A-Za-z])/g),
+    ].map((m) => Number(m[1].replace(/,/g, '')));
     // OCR also mangles money into dollar-prefixed integers ("$58.71" →
     // "$58", "$2.40" → "$24"). Those are not usable as a total, but they
     // still count as evidence that the row carries money — a row whose
@@ -160,7 +198,9 @@ export function parseOcrRows(rows: string[]): InvoiceLineInput[] {
     // An integer that is the whole part of a decimal size ("8" in "8.4OZ")
     // is not a quantity — exclude it, or a row with only one quantity
     // would take the size's "8" as its units.
-    const intTokens = [...qtyRegion.matchAll(/\b(\d+)\b(?!\.\d)/g)].map((m) => m[1]);
+    const intTokens = [...qtyRegion.matchAll(/\b(\d+)\b(?!\.\d)/g)].map(
+      (m) => m[1],
+    );
     const ints = intTokens.map(Number);
     if (ints.length === 0 || !Number.isFinite(total) || total <= 0) continue;
     const qty = ints.length >= 2 ? ints[1] : ints[0];
@@ -174,9 +214,7 @@ export function parseOcrRows(rows: string[]): InvoiceLineInput[] {
     if (unitCostCents < 5 || unitCostCents > 20000) continue;
     // Description: from the item code onward, minus the code and the two
     // qty integers. Junk before the code (TSV row prefixes) is dropped.
-    let descSource = codeMatch
-      ? head.slice(codeMatch.index!)
-      : head;
+    let descSource = codeMatch ? head.slice(codeMatch.index!) : head;
     let desc = descSource
       .replace(/^[A-Za-z]{1,4}[\d-]{2,}\s+/, '')
       // Strip stray integers from the description (leaked quantities), but
@@ -228,7 +266,8 @@ export function parseOcrText(text: string): ExtractedInvoice {
     .map((l) => l.replace(/\$/g, '').replace(/\s+/g, ' ').trim())
     .filter(Boolean);
 
-  const SKIP = /^(totals?|discount|invoice|deposit|tax|total due|units picked|number of sku|cases delivered|units delivered|id\s+qty|route:|load sheet|salesman:|cust#|terms:|po#|for billing|your signature|printed signature)/i;
+  const SKIP =
+    /^(totals?|discount|invoice|deposit|tax|total due|units picked|number of sku|cases delivered|units delivered|id\s+qty|route:|load sheet|salesman:|cust#|terms:|po#|for billing|your signature|printed signature)/i;
 
   // Tesseract often splits one table row across two text lines
   // ("RB1718 2 48 RED BULL 8.4OZ LS" / "45.99 2.40 8.00 0.00 80.78"), so
@@ -246,7 +285,11 @@ export function parseOcrText(text: string): ExtractedInvoice {
       logical.push(line);
       continue;
     }
-    if (SKIP.test(line) || /invoice/i.test(line) || /distribution|company/i.test(line)) {
+    if (
+      SKIP.test(line) ||
+      /invoice/i.test(line) ||
+      /distribution|company/i.test(line)
+    ) {
       flush();
       logical.push(line);
       continue;
@@ -292,7 +335,10 @@ export function reconcileInvoice(
     : null;
   const unitsMatch = text.match(/units delivered\s+(\d+)/i);
   const expectedUnits = unitsMatch ? Number(unitsMatch[1]) : null;
-  const linesTotalCents = lines.reduce((s, l) => s + l.qty * l.unitCostCents, 0);
+  const linesTotalCents = lines.reduce(
+    (s, l) => s + l.qty * l.unitCostCents,
+    0,
+  );
   const linesUnits = lines.reduce((s, l) => s + l.qty, 0);
   const totalOk =
     expectedTotalCents === null ||
@@ -363,7 +409,12 @@ export function matchInvoiceLines(
     if (line.barcode) {
       const hit = byBarcode.get(line.barcode);
       if (hit) {
-        return { ...line, status: 'matched' as const, productId: hit.id, matchReason: `barcode ${line.barcode}` };
+        return {
+          ...line,
+          status: 'matched' as const,
+          productId: hit.id,
+          matchReason: `barcode ${line.barcode}`,
+        };
       }
     }
     const lineWords = normalizeName(line.name)
@@ -371,12 +422,19 @@ export function matchInvoiceLines(
       .filter((w) => w.length > 2 && !/^\d+(\.\d+)?(oz|ct|lb|pk)?$/.test(w));
     const nameHit = catalog.find((p) => {
       const productWords = normalizeName(p.name).split(' ');
-      const shorter = lineWords.length <= productWords.length ? lineWords : productWords;
-      const longer = lineWords.length <= productWords.length ? productWords : lineWords;
+      const shorter =
+        lineWords.length <= productWords.length ? lineWords : productWords;
+      const longer =
+        lineWords.length <= productWords.length ? productWords : lineWords;
       return shorter.length > 0 && shorter.every((w) => longer.includes(w));
     });
     if (nameHit) {
-      return { ...line, status: 'matched' as const, productId: nameHit.id, matchReason: `name fuzzy match: ${nameHit.name}` };
+      return {
+        ...line,
+        status: 'matched' as const,
+        productId: nameHit.id,
+        matchReason: `name fuzzy match: ${nameHit.name}`,
+      };
     }
     return {
       ...line,
@@ -402,15 +460,13 @@ export interface InvoiceDraft {
 }
 
 /** Build a draft from matched lines. Posts nothing to the ledger. */
-export function createDraft(
-  input: {
-    id: string;
-    storeId: string;
-    supplier: string;
-    invoiceNumber: string;
-    lines: MatchedInvoiceLine[];
-  },
-): InvoiceDraft {
+export function createDraft(input: {
+  id: string;
+  storeId: string;
+  supplier: string;
+  invoiceNumber: string;
+  lines: MatchedInvoiceLine[];
+}): InvoiceDraft {
   return {
     id: input.id,
     storeId: input.storeId,
@@ -542,7 +598,9 @@ export function invoiceWarnings(
       `${unmatched.length} line${unmatched.length === 1 ? '' : 's'} did not match a catalog product (${unmatched
         .map((l) => l.name)
         .slice(0, 3)
-        .join(', ')}${unmatched.length > 3 ? ', …' : ''}). Unmatched lines never post to stock.`,
+        .join(
+          ', ',
+        )}${unmatched.length > 3 ? ', …' : ''}). Unmatched lines never post to stock.`,
     );
   }
 
@@ -556,7 +614,8 @@ export function invoiceWarnings(
     if (line.status === 'matched' && line.productId) {
       const catalog = catalogById.get(line.productId);
       if (catalog && catalog.costCents > 0) {
-        const change = (line.unitCostCents - catalog.costCents) / catalog.costCents;
+        const change =
+          (line.unitCostCents - catalog.costCents) / catalog.costCents;
         if (Math.abs(change) >= 0.2) {
           warnings.push(
             `"${catalog.name}" cost ${dollars(line.unitCostCents)} on this invoice vs ${dollars(catalog.costCents)} in the catalog (${change > 0 ? '+' : ''}${Math.round(change * 100)}%) — real price change, or a misread?`,

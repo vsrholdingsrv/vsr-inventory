@@ -75,11 +75,56 @@ export function splitCsv(text: string): string[][] {
 }
 
 const SYNONYMS: Record<keyof ColumnMapping, string[]> = {
-  barcode: ['upc', 'barcode', 'item code', 'itemcode', 'plu', 'sku', 'item number', 'item #', 'code'],
-  qty: ['qty', 'quantity', 'units', 'units sold', 'qty sold', 'sold', 'count', 'quantity sold'],
-  unitPrice: ['price', 'unit price', 'retail', 'retail price', 'each', 'sell price', 'selling price'],
-  lineTotal: ['total', 'extended', 'extended price', 'amount', 'sales', 'line total', 'total sales', 'revenue', 'ext price'],
-  name: ['name', 'description', 'item', 'item name', 'product', 'product name', 'item description'],
+  barcode: [
+    'upc',
+    'barcode',
+    'item code',
+    'itemcode',
+    'plu',
+    'sku',
+    'item number',
+    'item #',
+    'code',
+  ],
+  qty: [
+    'qty',
+    'quantity',
+    'units',
+    'units sold',
+    'qty sold',
+    'sold',
+    'count',
+    'quantity sold',
+  ],
+  unitPrice: [
+    'price',
+    'unit price',
+    'retail',
+    'retail price',
+    'each',
+    'sell price',
+    'selling price',
+  ],
+  lineTotal: [
+    'total',
+    'extended',
+    'extended price',
+    'amount',
+    'sales',
+    'line total',
+    'total sales',
+    'revenue',
+    'ext price',
+  ],
+  name: [
+    'name',
+    'description',
+    'item',
+    'item name',
+    'product',
+    'product name',
+    'item description',
+  ],
 };
 
 function normalizeHeader(h: string): string {
@@ -98,7 +143,13 @@ export function detectMapping(headers: string[]): ColumnMapping {
   const used = new Set<string>();
   // Exact synonym match first, in a fixed priority order so 'total'
   // never steals the unit-price column and vice versa.
-  for (const key of ['barcode', 'qty', 'lineTotal', 'unitPrice', 'name'] as const) {
+  for (const key of [
+    'barcode',
+    'qty',
+    'lineTotal',
+    'unitPrice',
+    'name',
+  ] as const) {
     for (const header of headers) {
       if (used.has(header)) continue;
       if (SYNONYMS[key].includes(normalizeHeader(header))) {
@@ -140,7 +191,13 @@ export function parseSalesCsv(
   if (table.length === 0) {
     return {
       headers: [],
-      mapping: { barcode: null, qty: null, unitPrice: null, lineTotal: null, name: null },
+      mapping: {
+        barcode: null,
+        qty: null,
+        unitPrice: null,
+        lineTotal: null,
+        name: null,
+      },
       rows: [],
       fatal: 'The file is empty.',
     };
@@ -185,7 +242,8 @@ export function parseSalesCsv(
     }
     let error: string | null = null;
     if (!barcode) error = 'Missing barcode';
-    else if (!/^\d{6,14}$/.test(barcode)) error = `Barcode "${barcode}" does not look like a UPC`;
+    else if (!/^\d{6,14}$/.test(barcode))
+      error = `Barcode "${barcode}" does not look like a UPC`;
     else if (qty === null) error = 'Quantity is not a number';
     else if (qty <= 0) error = 'Quantity must be more than zero';
     rows.push({
@@ -199,7 +257,12 @@ export function parseSalesCsv(
     });
   }
   if (rows.length === 0) {
-    return { headers, mapping, rows, fatal: 'The file has a header but no sales rows.' };
+    return {
+      headers,
+      mapping,
+      rows,
+      fatal: 'The file has a header but no sales rows.',
+    };
   }
   return { headers, mapping, rows, fatal: null };
 }

@@ -2,12 +2,9 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   getOverviewTotals,
   getProducts,
-  getProfitReport,
   restockAllToPar,
-  type AuthUser,
   type OverviewTotals,
   type Product,
-  type ProfitReport,
 } from '../api';
 import AddProductForm from './AddProductForm';
 
@@ -15,10 +12,7 @@ function money(n: number): string {
   return `$${n.toFixed(2)}`;
 }
 
-export default function Overview({ user }: { user: AuthUser }) {
-  const seesMoney = user.role !== 'employee';
-  const [today, setToday] = useState<ProfitReport | null>(null);
-  const [week, setWeek] = useState<ProfitReport | null>(null);
+export default function Overview({ owner = true }: { owner?: boolean }) {
   const [products, setProducts] = useState<Product[]>([]);
   const [totals, setTotals] = useState<OverviewTotals | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -44,26 +38,13 @@ export default function Overview({ user }: { user: AuthUser }) {
     void load();
   }, [load]);
 
-  // Owner/manager money strip: today + last 7 days. Employees never
-  // fetch it (the endpoint refuses them anyway).
-  useEffect(() => {
-    if (!seesMoney) return;
-    const iso = (d: Date) => d.toISOString().slice(0, 10);
-    const to = iso(new Date());
-    getProfitReport({ from: to, to }).then(setToday).catch(() => undefined);
-    getProfitReport({
-      from: iso(new Date(Date.now() - 6 * 24 * 60 * 60 * 1000)),
-      to,
-    })
-      .then(setWeek)
-      .catch(() => undefined);
-  }, [seesMoney]);
-
   // Low/out is judged against par (the reorder target), not reorderPoint:
   // the backend has no per-product reorder_point column yet, so
   // reorderPoint is always 0 and `onHand <= reorderPoint` was never true
   // for in-stock items — low-stock alerts never fired.
-  const low = products.filter((p) => p.onHand > 0 && p.par > 0 && p.onHand < p.par);
+  const low = products.filter(
+    (p) => p.onHand > 0 && p.par > 0 && p.onHand <= (p.reorderPoint || p.par),
+  );
   const out = products.filter((p) => p.onHand <= 0 && p.par > 0);
 
   async function handleRestockAll() {
@@ -87,77 +68,57 @@ export default function Overview({ user }: { user: AuthUser }) {
     <div>
       {error && <p className="error">{error}</p>}
 
-      {seesMoney && today && week && (
-        <div className="grid two">
-          <div className="card">
-            <span className="muted">
-              Today{user.role === 'manager' ? ' — your store' : ' — all stores'}
-            </span>
-            <p className="stat">${(today.revenueCents / 100).toFixed(2)}</p>
-            <span className="muted">
-              revenue · ${(today.grossProfitCents / 100).toFixed(2)} gross
-              profit · {today.transactions} transactions
-            </span>
-          </div>
-          <div className="card">
-            <span className="muted">Last 7 days</span>
-            <p className="stat">${(week.grossProfitCents / 100).toFixed(2)}</p>
-            <span className="muted">
-              gross profit · ${(week.lossValueCents / 100).toFixed(2)} lost to
-              shrinkage/waste
-            </span>
-          </div>
-        </div>
-      )}
-      {!seesMoney && (
-        <p className="notice">
-          You're signed in for your store. Stock alerts below are what
-          needs attention today.
-        </p>
-      )}
-
       <div className="grid two">
         <div className="card">
           <span className="muted">Total units on hand</span>
-          <p className="stat">{totals?.totalUnits ?? products.reduce((s, p) => s + p.onHand, 0)}</p>
+          <p className="stat">
+            {totals?.totalUnits ?? products.reduce((s, p) => s + p.onHand, 0)}
+          </p>
         </div>
-        {seesMoney && (
-          <>
-            <div className="card">
-              <span className="muted">Inventory value (cost)</span>
-              <p className="stat">{money(totals?.totalCostValue ?? 0)}</p>
-            </div>
-            <div className="card">
-              <span className="muted">Inventory value (retail)</span>
-              <p className="stat">{money(totals?.totalRetailValue ?? 0)}</p>
-            </div>
-          </>
-        )}
+        <div className="card">
+          <span className="muted">Inventory value (cost)</span>
+          <p className="stat">{money(totals?.totalCostValue ?? 0)}</p>
+        </div>
+        <div className="card">
+          <span className="muted">Inventory value (retail)</span>
+          <p className="stat">{money(totals?.totalRetailValue ?? 0)}</p>
+        </div>
         <div className="card">
           <span className="muted">Low / out of stock</span>
           <p className="stat">
-            <span className="alert-low">{totals?.lowStockCount ?? low.length} low</span>
+            <span className="alert-low">
+              {totals?.lowStockCount ?? low.length} low
+            </span>
             {' / '}
-            <span className="alert-out">{totals?.outOfStockCount ?? out.length} out</span>
+            <span className="alert-out">
+              {totals?.outOfStockCount ?? out.length} out
+            </span>
           </p>
         </div>
       </div>
 
-      <div className="card">
-        {seesMoney && (
-          <>
-            <button className="primary" onClick={() => void handleRestockAll()} disabled={restocking}>
-              {restocking ? 'Restocking…' : 'Restock all to par'}
-            </button>
-            <p className="muted">Brings every product up to its par level (demo restock).</p>
-          </>
-        )}
-        <button className="secondary" onClick={() => setShowAddProduct((v) => !v)}>
-          {showAddProduct ? 'Hide add product' : '+ Add product'}
-        </button>
-      </div>
+      {owner && (
+        <div className="card">
+          <button
+            className="primary"
+            onClick={() => void handleRestockAll()}
+            disabled={restocking}
+          >
+            {restocking ? 'Restocking…' : 'Restock all to par'}
+          </button>
+          <p className="muted">
+            Brings every product up to its par level (demo restock).
+          </p>
+          <button
+            className="secondary"
+            onClick={() => setShowAddProduct((v) => !v)}
+          >
+            {showAddProduct ? 'Hide add product' : '+ Add product'}
+          </button>
+        </div>
+      )}
 
-      {showAddProduct && (
+      {owner && showAddProduct && (
         <AddProductForm
           onAdded={(p) => {
             setShowAddProduct(false);
@@ -194,7 +155,7 @@ export default function Overview({ user }: { user: AuthUser }) {
               <th>On hand</th>
               <th>Par</th>
               <th>Price</th>
-              {seesMoney && <th>Cost</th>}
+              <th>Cost</th>
               <th>Location</th>
             </tr>
           </thead>
@@ -203,18 +164,30 @@ export default function Overview({ user }: { user: AuthUser }) {
               <tr key={p.id}>
                 <td>{p.name}</td>
                 <td>{p.barcode}</td>
-                <td className={p.onHand <= 0 ? 'alert-out' : p.onHand <= p.reorderPoint ? 'alert-low' : ''}>
+                <td
+                  className={
+                    p.onHand <= 0
+                      ? 'alert-out'
+                      : p.onHand <= p.reorderPoint
+                        ? 'alert-low'
+                        : ''
+                  }
+                >
                   {p.onHand}
                 </td>
                 <td>{p.par}</td>
                 <td>{money(p.price)}</td>
-                {seesMoney && <td>{money(p.cost)}</td>}
+                <td>{money(p.cost)}</td>
                 <td>{p.location}</td>
               </tr>
             ))}
           </tbody>
         </table>
-        {products.length === 0 && <p className="muted">No products yet — pull the Commander price book first.</p>}
+        {products.length === 0 && (
+          <p className="muted">
+            No products yet — pull the Commander price book first.
+          </p>
+        )}
       </div>
     </div>
   );

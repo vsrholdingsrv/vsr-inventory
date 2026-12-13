@@ -1,3 +1,4 @@
+import PurchaseOrderReview from './PurchaseOrderReview';
 import { useEffect, useState } from 'react';
 import {
   getCatalog,
@@ -5,7 +6,6 @@ import {
   createSupplier,
   getPurchaseOrders,
   createPurchaseOrder,
-  sendPurchaseOrder,
   receivePurchaseOrder,
   getOrderSuggestions,
   type Supplier,
@@ -21,17 +21,27 @@ interface DraftLine {
   unitCost: string;
 }
 
-export default function Ordering() {
+export default function Ordering({ owner = true }: { owner?: boolean }) {
+  const [selected, setSelected] = useState('');
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [pos, setPos] = useState<PurchaseOrder[]>([]);
   const [catalog, setCatalog] = useState<Product[]>([]);
   const [suggestions, setSuggestions] = useState<
-    { product_id: string; name: string; on_hand: number; par_qty: number; suggested_qty: number; cost_cents: number }[]
+    {
+      product_id: string;
+      name: string;
+      on_hand: number;
+      par_qty: number;
+      suggested_qty: number;
+      cost_cents: number;
+    }[]
   >([]);
   const [supplierName, setSupplierName] = useState('');
   const [supplierId, setSupplierId] = useState('');
-  const [lines, setLines] = useState<DraftLine[]>([{ productId: '', qty: '12', unitCost: '' }]);
+  const [lines, setLines] = useState<DraftLine[]>([
+    { productId: '', qty: '12', unitCost: '' },
+  ]);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -44,18 +54,28 @@ export default function Ordering() {
         getCatalog(),
         getOrderSuggestions(),
       ]);
-      setSuppliers(s);
+      const active = s.filter(
+        (v) => (v as Supplier & { active?: boolean }).active !== false,
+      );
+      setSuppliers(active);
       setPos(p);
       setCatalog(c);
       setSuggestions(sug);
-      if (s.length > 0 && !supplierId) setSupplierId(s[0].id);
+      if (!active.some((v) => v.id === supplierId))
+        setSupplierId(active[0]?.id ?? '');
       if (c.length > 0) {
         setLines((prev) =>
-          prev.map((l) => (l.productId ? l : { ...l, productId: c[0].id, unitCost: c[0].cost.toFixed(2) })),
+          prev.map((l) =>
+            l.productId
+              ? l
+              : { ...l, productId: c[0].id, unitCost: c[0].cost.toFixed(2) },
+          ),
         );
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not load ordering data.');
+      setError(
+        e instanceof Error ? e.message : 'Could not load ordering data.',
+      );
     } finally {
       setLoaded(true);
     }
@@ -105,22 +125,20 @@ export default function Ordering() {
         })),
       });
       setMessage('Purchase order drafted — send it when ready.');
-      setLines([{ productId: catalog[0]?.id ?? '', qty: '12', unitCost: catalog[0]?.cost.toFixed(2) ?? '' }]);
+      setLines([
+        {
+          productId: catalog[0]?.id ?? '',
+          qty: '12',
+          unitCost: catalog[0]?.cost.toFixed(2) ?? '',
+        },
+      ]);
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not create the purchase order.');
+      setError(
+        e instanceof Error ? e.message : 'Could not create the purchase order.',
+      );
     } finally {
       setBusy(false);
-    }
-  }
-
-  async function send(po: PurchaseOrder) {
-    try {
-      await sendPurchaseOrder(po.id);
-      setMessage('Purchase order sent.');
-      await load();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not send the order.');
     }
   }
 
@@ -138,7 +156,11 @@ export default function Ordering() {
     }
   }
 
-  function addSuggestion(s: { product_id: string; cost_cents: number; suggested_qty: number }) {
+  function addSuggestion(s: {
+    product_id: string;
+    cost_cents: number;
+    suggested_qty: number;
+  }) {
     setLines((prev) => [
       ...prev.filter((l) => l.productId),
       {
@@ -152,10 +174,21 @@ export default function Ordering() {
   return (
     <div>
       <div className="notice">
-        Ordering — suppliers and purchase orders. Draft an order, send it, and when the delivery
-        arrives, receiving it posts every line to the ledger as stock in. A sent order can only be
-        received once.
+        Ordering — suppliers and purchase orders. Draft an order, review and
+        email it (or export it for external delivery), and when the delivery
+        arrives, receiving it posts every line to the ledger as stock in. A sent
+        order can only be received once.
       </div>
+      {owner && selected && (
+        <PurchaseOrderReview
+          key={selected}
+          id={selected}
+          onDone={() => {
+            setSelected('');
+            void load();
+          }}
+        />
+      )}
       {error && <p className="error">{error}</p>}
       {message && <p>{message}</p>}
       {suggestions.length > 0 && (
@@ -179,7 +212,10 @@ export default function Ordering() {
                   <td>{s.par_qty}</td>
                   <td>{s.suggested_qty}</td>
                   <td>
-                    <button className="secondary" onClick={() => addSuggestion(s)}>
+                    <button
+                      className="secondary"
+                      onClick={() => addSuggestion(s)}
+                    >
                       Add to order
                     </button>
                   </td>
@@ -191,8 +227,18 @@ export default function Ordering() {
       )}
       <div className="card">
         <h2>New purchase order</h2>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
-          <select value={supplierId} onChange={(e) => setSupplierId(e.target.value)}>
+        <div
+          style={{
+            display: 'flex',
+            gap: 8,
+            flexWrap: 'wrap',
+            marginBottom: 12,
+          }}
+        >
+          <select
+            value={supplierId}
+            onChange={(e) => setSupplierId(e.target.value)}
+          >
             {suppliers.map((s) => (
               <option key={s.id} value={s.id}>
                 {s.name}
@@ -204,12 +250,24 @@ export default function Ordering() {
             onChange={(e) => setSupplierName(e.target.value)}
             placeholder="New supplier name"
           />
-          <button className="secondary" onClick={() => void addSupplier()} disabled={busy}>
+          <button
+            className="secondary"
+            onClick={() => void addSupplier()}
+            disabled={busy}
+          >
             Add supplier
           </button>
         </div>
         {lines.map((l, i) => (
-          <div key={i} style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
+          <div
+            key={i}
+            style={{
+              display: 'flex',
+              gap: 8,
+              flexWrap: 'wrap',
+              marginBottom: 8,
+            }}
+          >
             <select
               value={l.productId}
               onChange={(e) =>
@@ -217,7 +275,11 @@ export default function Ordering() {
                   prev.map((x, j) => {
                     if (j !== i) return x;
                     const p = catalog.find((c) => c.id === e.target.value);
-                    return { ...x, productId: e.target.value, unitCost: p ? p.cost.toFixed(2) : x.unitCost };
+                    return {
+                      ...x,
+                      productId: e.target.value,
+                      unitCost: p ? p.cost.toFixed(2) : x.unitCost,
+                    };
                   }),
                 )
               }
@@ -235,7 +297,13 @@ export default function Ordering() {
                 min={1}
                 value={l.qty}
                 style={{ width: 70 }}
-                onChange={(e) => setLines((prev) => prev.map((x, j) => (j === i ? { ...x, qty: e.target.value } : x)))}
+                onChange={(e) =>
+                  setLines((prev) =>
+                    prev.map((x, j) =>
+                      j === i ? { ...x, qty: e.target.value } : x,
+                    ),
+                  )
+                }
               />
             </label>
             <label>
@@ -246,7 +314,13 @@ export default function Ordering() {
                 step="0.01"
                 value={l.unitCost}
                 style={{ width: 80 }}
-                onChange={(e) => setLines((prev) => prev.map((x, j) => (j === i ? { ...x, unitCost: e.target.value } : x)))}
+                onChange={(e) =>
+                  setLines((prev) =>
+                    prev.map((x, j) =>
+                      j === i ? { ...x, unitCost: e.target.value } : x,
+                    ),
+                  )
+                }
               />
             </label>
           </div>
@@ -257,13 +331,21 @@ export default function Ordering() {
             onClick={() =>
               setLines((prev) => [
                 ...prev,
-                { productId: catalog[0]?.id ?? '', qty: '12', unitCost: catalog[0]?.cost.toFixed(2) ?? '' },
+                {
+                  productId: catalog[0]?.id ?? '',
+                  qty: '12',
+                  unitCost: catalog[0]?.cost.toFixed(2) ?? '',
+                },
               ])
             }
           >
             Add line
           </button>
-          <button className="primary" onClick={() => void createPO()} disabled={busy}>
+          <button
+            className="primary"
+            onClick={() => void createPO()}
+            disabled={busy}
+          >
             Create purchase order
           </button>
         </div>
@@ -293,15 +375,29 @@ export default function Ordering() {
                   <td>{po.supplier_name}</td>
                   <td>{po.line_count}</td>
                   <td>{dollars(po.total_cost_cents)}</td>
-                  <td>{po.status}</td>
                   <td>
-                    {po.status === 'draft' && (
-                      <button className="secondary" onClick={() => void send(po)}>
-                        Send
+                    {po.status}
+                    {po.delivery_status && po.delivery_status !== 'not_sent'
+                      ? ` · ${po.delivery_status}`
+                      : ''}
+                  </td>
+                  <td>
+                    {po.status === 'draft' && !owner && (
+                      <span className="muted">Owner reviews delivery</span>
+                    )}
+                    {po.status === 'draft' && owner && (
+                      <button
+                        className="secondary"
+                        onClick={() => setSelected(po.id)}
+                      >
+                        Review / send
                       </button>
                     )}
                     {po.status === 'sent' && (
-                      <button className="primary" onClick={() => void receive(po)}>
+                      <button
+                        className="primary"
+                        onClick={() => void receive(po)}
+                      >
                         Receive
                       </button>
                     )}
