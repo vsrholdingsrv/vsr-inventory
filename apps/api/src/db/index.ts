@@ -80,18 +80,23 @@ export function isPgForeignKeyViolation(err: unknown): boolean {
 export async function resolveStoreId(
   pool: Pool,
   idOrCode: string,
+  companyId?: string | null,
 ): Promise<string | null> {
+  // Tenancy (v0.8.0): when a company is given, a store from another
+  // company resolves to null — indistinguishable from not existing.
+  const companyClause = companyId ? ' AND company_id = $2::uuid' : '';
+  const params = companyId ? [idOrCode, companyId] : [idOrCode];
   const rows = UUID_RE.test(idOrCode)
     ? (
         await pool.query<{ id: string }>(
-          `SELECT id FROM stores WHERE id = $1::uuid`,
-          [idOrCode],
+          `SELECT id FROM stores WHERE id = $1::uuid${companyClause}`,
+          params,
         )
       ).rows
     : (
         await pool.query<{ id: string }>(
-          `SELECT id FROM stores WHERE code = $1`,
-          [idOrCode],
+          `SELECT id FROM stores WHERE code = $1${companyClause}`,
+          params,
         )
       ).rows;
   return rows[0]?.id ?? null;

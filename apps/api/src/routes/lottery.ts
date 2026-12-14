@@ -25,10 +25,11 @@ export function lotteryRouter(pool: Pool): Router {
   const router = Router();
 
   // GET /api/lottery/games — the games this service knows about.
-  router.get('/games', async (_req: Request, res: Response, next: NextFunction) => {
+  router.get('/games', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { rows } = await pool.query(
-        `SELECT * FROM lottery_games ORDER BY game_number`,
+        `SELECT * FROM lottery_games WHERE company_id = $1::uuid ORDER BY game_number`,
+        [req.user?.companyId],
       );
       res.json(rows);
     } catch (err) {
@@ -41,10 +42,10 @@ export function lotteryRouter(pool: Pool): Router {
     try {
       const body = gameSchema.parse(req.body);
       const { rows } = await pool.query(
-        `INSERT INTO lottery_games (game_number, name, ticket_price_cents, tickets_per_pack)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT (game_number) DO NOTHING RETURNING *`,
-        [body.gameNumber, body.name, body.ticketPriceCents, body.ticketsPerPack],
+        `INSERT INTO lottery_games (game_number, name, ticket_price_cents, tickets_per_pack, company_id)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (company_id, game_number) DO NOTHING RETURNING *`,
+        [body.gameNumber, body.name, body.ticketPriceCents, body.ticketsPerPack, req.user?.companyId],
       );
       if (rows.length === 0) {
         res.status(409).json({ error: `Game ${body.gameNumber} already exists` });

@@ -83,7 +83,8 @@ export function commanderRouter(pool: Pool): Router {
       }
       const items = await connector.pullPriceBook();
       const { rows: catalog } = await pool.query(
-        `SELECT barcode FROM products`,
+        `SELECT barcode FROM products WHERE company_id = $1::uuid`,
+        [req.user?.companyId],
       );
       const result = importPriceBook(items, catalog);
 
@@ -91,10 +92,10 @@ export function commanderRouter(pool: Pool): Router {
       await withTransaction(async (client) => {
         for (const item of result.added) {
           const { rows } = await client.query(
-            `INSERT INTO products (barcode, name, category, cost_cents, price_cents)
-             VALUES ($1, $2, $3, $4, $5)
-             ON CONFLICT (barcode) DO NOTHING RETURNING id`,
-            [item.upc, item.name, item.category, item.costCents, item.priceCents],
+            `INSERT INTO products (barcode, name, category, cost_cents, price_cents, company_id)
+             VALUES ($1, $2, $3, $4, $5, $6)
+             ON CONFLICT (company_id, barcode) DO NOTHING RETURNING id`,
+            [item.upc, item.name, item.category, item.costCents, item.priceCents, req.user?.companyId],
           );
           if (rows[0]) {
             addedIds.push(rows[0].id);
@@ -172,8 +173,9 @@ export function commanderRouter(pool: Pool): Router {
         barcode: string;
         name: string;
       }>(
-        `SELECT id, barcode, name FROM products WHERE id = ANY($1::uuid[])`,
-        [body.items.map((i) => i.productId)],
+        `SELECT id, barcode, name FROM products
+          WHERE id = ANY($1::uuid[]) AND company_id = $2::uuid`,
+        [body.items.map((i) => i.productId), req.user?.companyId],
       );
       const byId = new Map(products.map((p) => [p.id, p]));
       const unknown = body.items.filter((i) => !byId.has(i.productId));
@@ -305,6 +307,7 @@ export function commanderRouter(pool: Pool): Router {
           `SELECT p.id AS product_id, p.barcode, p.cost_cents,
                   COALESCE(SUM(m.qty_delta), 0)::INTEGER AS on_hand
              FROM products p
+             JOIN stores st ON st.id = $1::uuid AND st.company_id = p.company_id
              LEFT JOIN movements m
                ON m.product_id = p.id AND m.store_id = $1
             GROUP BY p.id`,

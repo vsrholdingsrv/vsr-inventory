@@ -63,8 +63,11 @@ export function billingRouter(pool: Pool): Router {
   router.get('/:storeId', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { rows } = await pool.query(
-        `SELECT * FROM subscriptions WHERE store_id = $1::uuid ORDER BY created_at DESC LIMIT 1`,
-        [req.params.storeId],
+        `SELECT sub.* FROM subscriptions sub
+           JOIN stores s ON s.id = sub.store_id
+          WHERE sub.store_id = $1::uuid AND s.company_id = $2::uuid
+          ORDER BY sub.created_at DESC LIMIT 1`,
+        [req.params.storeId, req.user?.companyId],
       );
       res.json(rows[0] ?? null);
     } catch (err) {
@@ -78,6 +81,14 @@ export function billingRouter(pool: Pool): Router {
   router.post('/subscribe', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const body = subscribeSchema.parse(req.body);
+      const { rows: storeRows } = await pool.query(
+        `SELECT id FROM stores WHERE id = $1::uuid AND company_id = $2::uuid`,
+        [body.storeId, req.user?.companyId],
+      );
+      if (storeRows.length === 0) {
+        res.status(404).json({ error: 'Store not found' });
+        return;
+      }
       const { rows } = await pool.query(
         `INSERT INTO subscriptions (store_id, plan, price_cents, status)
          VALUES ($1, $2, $3, 'active')

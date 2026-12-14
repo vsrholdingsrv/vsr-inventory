@@ -77,14 +77,26 @@ async function main(): Promise<void> {
   try {
     await client.query('BEGIN');
 
+    // Tenancy: seed data belongs to the first company.
+    const { rows: companies } = await client.query<{ id: string }>(
+      `SELECT id FROM companies ORDER BY created_at LIMIT 1`,
+    );
+    let companyId = companies[0]?.id;
+    if (!companyId) {
+      const { rows: created } = await client.query<{ id: string }>(
+        `INSERT INTO companies (name) VALUES ('VSR Holdings') RETURNING id`,
+      );
+      companyId = created[0].id;
+    }
+
     const storeIds = new Map<string, string>();
     for (const store of STORES) {
       const { rows } = await client.query(
-        `INSERT INTO stores (code, name, city, state, is_home)
-         VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name
+        `INSERT INTO stores (code, name, city, state, is_home, company_id)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (company_id, code) DO UPDATE SET name = EXCLUDED.name
          RETURNING id`,
-        [store.code, store.name, store.city, store.state, store.isHome],
+        [store.code, store.name, store.city, store.state, store.isHome, companyId],
       );
       storeIds.set(store.code, rows[0].id);
     }
@@ -92,13 +104,13 @@ async function main(): Promise<void> {
     const productIds = new Map<string, string>();
     for (const product of PRODUCTS) {
       const { rows } = await client.query(
-        `INSERT INTO products (barcode, name, category, cost_cents, price_cents)
-         VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (barcode) DO UPDATE
+        `INSERT INTO products (barcode, name, category, cost_cents, price_cents, company_id)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (company_id, barcode) DO UPDATE
            SET name = EXCLUDED.name, cost_cents = EXCLUDED.cost_cents,
                price_cents = EXCLUDED.price_cents
          RETURNING id`,
-        [product.barcode, product.name, product.category, product.costCents, product.priceCents],
+        [product.barcode, product.name, product.category, product.costCents, product.priceCents, companyId],
       );
       productIds.set(product.barcode, rows[0].id);
     }

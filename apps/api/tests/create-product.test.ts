@@ -22,7 +22,7 @@ describe('POST /api/products stocks the product at a store (0.1.4)', () => {
     const pool = {
       query: async (sql: string, params?: unknown[]) => {
         seen.push(sql);
-        if (sql.includes('FROM stores ORDER BY code LIMIT 1')) {
+        if (sql.includes('ORDER BY code LIMIT 1')) {
           return { rows: [{ id: STORE_ID }] };
         }
         if (sql.includes('INSERT INTO products')) {

@@ -1188,8 +1188,10 @@ export interface AuthUser {
   email: string;
   name: string;
   role: Role;
-  /** Employee's store; null for an owner (every store). */
+  /** Employee's store; null for an owner (every store in the company). */
   storeId: string | null;
+  companyId?: string | null;
+  isPlatformAdmin?: boolean;
   active?: boolean;
 }
 
@@ -1358,6 +1360,31 @@ export async function resendInvite(id: string): Promise<InviteResult> {
   return request(`/api/auth/users/${encodeURIComponent(id)}/resend-invite`, {
     method: 'POST',
     body: JSON.stringify({}),
+  });
+}
+
+/* Companies (platform admin only, v0.8.0). */
+
+export interface Company {
+  id: string;
+  name: string;
+  createdAt: string;
+  stores: number;
+  users: number;
+}
+
+export async function listCompanies(): Promise<Company[]> {
+  return request<Company[]>('/api/auth/companies');
+}
+
+export async function createCompany(input: {
+  companyName: string;
+  ownerName: string;
+  ownerEmail: string;
+}): Promise<{ company: { id: string; name: string } } & InviteResult> {
+  return request('/api/auth/companies', {
+    method: 'POST',
+    body: JSON.stringify(input),
   });
 }
 

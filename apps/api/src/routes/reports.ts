@@ -38,7 +38,7 @@ export function reportsRouter(pool: Pool): Router {
         const rawStoreId =
           typeof req.query.storeId === 'string' ? req.query.storeId : null;
         let storeId = rawStoreId
-          ? await resolveStoreId(pool, rawStoreId)
+          ? await resolveStoreId(pool, rawStoreId, user.companyId)
           : null;
         if (rawStoreId && !storeId) {
           res.status(404).json({ error: 'Store not found' });
@@ -67,9 +67,14 @@ export function reportsRouter(pool: Pool): Router {
         // Half-open range [from, to+1day) in the database's timezone-naive
         // comparison against timestamptz — good enough for store reports.
         const params: unknown[] = [from, to];
-        const storeClause = storeId ? 'AND store_id = $3::uuid' : '';
-        const storeClauseM = storeId ? 'AND m.store_id = $3::uuid' : '';
-        if (storeId) params.push(storeId);
+        // Tenancy: no store named = every store in the user's company.
+        const storeClause = storeId
+          ? 'AND store_id = $3::uuid'
+          : 'AND store_id IN (SELECT id FROM stores WHERE company_id = $3::uuid)';
+        const storeClauseM = storeId
+          ? 'AND m.store_id = $3::uuid'
+          : 'AND m.store_id IN (SELECT id FROM stores WHERE company_id = $3::uuid)';
+        params.push(storeId ?? user.companyId);
         const range = `created_at >= $1::date AND created_at < ($2::date + INTERVAL '1 day')`;
         const rangeM = `m.created_at >= $1::date AND m.created_at < ($2::date + INTERVAL '1 day')`;
 
@@ -127,8 +132,8 @@ export function reportsRouter(pool: Pool): Router {
               `SELECT COALESCE(SUM(on_hand * cost_cents), 0)::INTEGER AS value_cents,
                       COALESCE(SUM(on_hand), 0)::INTEGER AS units
                  FROM store_inventory
-                ${storeId ? 'WHERE store_id = $1::uuid' : ''}`,
-              storeId ? [storeId] : [],
+                ${storeId ? 'WHERE store_id = $1::uuid' : 'WHERE store_id IN (SELECT id FROM stores WHERE company_id = $1::uuid)'}`,
+              [storeId ?? user.companyId],
             ),
           ]);
 

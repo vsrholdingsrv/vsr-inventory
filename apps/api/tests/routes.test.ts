@@ -100,7 +100,7 @@ describe('stores / products routes with a fake pool', () => {
     const { pool } = fakePool([
       // POST /api/products with no storeId: default (first) store
       (q) =>
-        q.sql.includes('FROM stores ORDER BY code LIMIT 1')
+        q.sql.includes('ORDER BY code LIMIT 1')
           ? { rows: [{ id: STORE_ID }] }
           : null,
       // resolveStoreId by code

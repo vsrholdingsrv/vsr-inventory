@@ -10,6 +10,7 @@ import {
   newSessionToken,
   requireAuth,
   requireOwner,
+  requirePlatformAdmin,
   verifyPassword,
   type AuthUser,
   type Role,
@@ -56,6 +57,8 @@ interface UserRow {
   name: string;
   role: Role;
   store_id: string | null;
+  company_id: string | null;
+  is_platform_admin?: boolean;
   active: boolean;
   created_at: string;
   last_login_at: string | null;
@@ -69,9 +72,14 @@ function publicUser(row: UserRow): AuthUser & { active: boolean } {
     name: row.name,
     role: row.role,
     storeId: row.store_id,
+    companyId: row.company_id,
+    isPlatformAdmin: Boolean(row.is_platform_admin),
     active: row.active,
   };
 }
+
+const USER_COLS =
+  'id, email, name, role, store_id, company_id, is_platform_admin, active, created_at, last_login_at';
 
 /* Login throttling: 10 failures per email in 15 minutes, then a pause.
    In-memory is fine for the single Render instance this runs on. */
@@ -132,11 +140,22 @@ export function authRouter(pool: Pool): Router {
         return;
       }
       const passwordHash = await hashPassword(password);
+      // First run creates the first company; its owner runs the platform.
+      const { rows: companies } = await pool.query<{ id: string }>(
+        `SELECT id FROM companies ORDER BY created_at LIMIT 1`,
+      );
+      let companyId = companies[0]?.id;
+      if (!companyId) {
+        const { rows: created } = await pool.query<{ id: string }>(
+          `INSERT INTO companies (name) VALUES ('My Company') RETURNING id`,
+        );
+        companyId = created[0].id;
+      }
       const { rows } = await pool.query<UserRow>(
-        `INSERT INTO users (email, name, password_hash, role, store_id)
-         VALUES ($1, $2, $3, 'owner', NULL)
-         RETURNING id, email, name, role, store_id, active, created_at, last_login_at`,
-        [email, name, passwordHash],
+        `INSERT INTO users (email, name, password_hash, role, store_id, company_id, is_platform_admin)
+         VALUES ($1, $2, $3, 'owner', NULL, $4, TRUE)
+         RETURNING ${USER_COLS}`,
+        [email, name, passwordHash, companyId],
       );
       const user = rows[0];
       const token = await createSession(pool, user.id);
@@ -166,7 +185,7 @@ export function authRouter(pool: Pool): Router {
         return;
       }
       const { rows } = await pool.query<UserRow & { password_hash: string }>(
-        `SELECT id, email, name, role, store_id, active, created_at, last_login_at, password_hash
+        `SELECT ${USER_COLS}, password_hash
            FROM users WHERE email = $1`,
         [email],
       );
@@ -217,10 +236,11 @@ export function authRouter(pool: Pool): Router {
 
   /* ------------------------------------------------------ owner user admin */
 
-  router.get('/users', auth, requireOwner, async (_req, res, next) => {
+  router.get('/users', auth, requireOwner, async (req, res, next) => {
     try {
       const { rows } = await pool.query<UserRow>(
-        `SELECT u.id, u.email, u.name, u.role, u.store_id, u.active,
+        `SELECT u.id, u.email, u.name, u.role, u.store_id, u.company_id,
+                u.is_platform_admin, u.active,
                 u.created_at, u.last_login_at, s.name AS store_name,
                 EXISTS (
                   SELECT 1 FROM auth_tokens t
@@ -229,7 +249,9 @@ export function authRouter(pool: Pool): Router {
                 ) AS pending_invite
            FROM users u
            LEFT JOIN stores s ON s.id = u.store_id
+          WHERE u.company_id = $1::uuid
           ORDER BY u.role, u.name`,
+        [req.user?.companyId],
       );
       res.json(
         rows.map((r) => ({
@@ -261,12 +283,22 @@ export function authRouter(pool: Pool): Router {
           .json({ error: `A ${role} must be assigned to a store` });
         return;
       }
+      if (role !== 'owner') {
+        const { rows: storeRows } = await pool.query(
+          `SELECT id FROM stores WHERE id = $1::uuid AND company_id = $2::uuid`,
+          [storeId, req.user?.companyId],
+        );
+        if (storeRows.length === 0) {
+          res.status(404).json({ error: 'Store not found' });
+          return;
+        }
+      }
       const passwordHash = await hashPassword(password);
       const { rows } = await pool.query<UserRow>(
-        `INSERT INTO users (email, name, password_hash, role, store_id)
-         VALUES ($1, $2, $3, $4, $5)
-         RETURNING id, email, name, role, store_id, active, created_at, last_login_at`,
-        [email, name, passwordHash, role, role === 'owner' ? null : storeId],
+        `INSERT INTO users (email, name, password_hash, role, store_id, company_id)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING ${USER_COLS}`,
+        [email, name, passwordHash, role, role === 'owner' ? null : storeId, req.user?.companyId],
       );
       await logAudit(pool, {
         user: req.user,
@@ -296,9 +328,9 @@ export function authRouter(pool: Pool): Router {
         return;
       }
       const { rows: currentRows } = await pool.query<UserRow>(
-        `SELECT id, email, name, role, store_id, active, created_at, last_login_at
-           FROM users WHERE id = $1::uuid`,
-        [req.params.id],
+        `SELECT ${USER_COLS}
+           FROM users WHERE id = $1::uuid AND company_id = $2::uuid`,
+        [req.params.id, req.user?.companyId],
       );
       const current = currentRows[0];
       if (!current) {
@@ -328,8 +360,10 @@ export function authRouter(pool: Pool): Router {
       // Never leave the business with no active owner.
       if (current.role === 'owner' && current.active && (nextRole !== 'owner' || !nextActive)) {
         const { rows: owners } = await pool.query<{ n: string }>(
-          `SELECT COUNT(*) AS n FROM users WHERE role = 'owner' AND active = TRUE AND id <> $1::uuid`,
-          [current.id],
+          `SELECT COUNT(*) AS n FROM users
+            WHERE role = 'owner' AND active = TRUE AND id <> $1::uuid
+              AND company_id = $2::uuid`,
+          [current.id, current.company_id],
         );
         if (Number(owners[0]?.n ?? 0) === 0) {
           res.status(400).json({ error: 'There must always be at least one active owner' });
@@ -340,7 +374,7 @@ export function authRouter(pool: Pool): Router {
         `UPDATE users
             SET name = COALESCE($2, name), role = $3, store_id = $4, active = $5
           WHERE id = $1::uuid
-          RETURNING id, email, name, role, store_id, active, created_at, last_login_at`,
+          RETURNING ${USER_COLS}`,
         [current.id, parsed.data.name ?? null, nextRole, nextStoreId, nextActive],
       );
       // Turning an account off ends its live sessions immediately.
@@ -375,15 +409,17 @@ export function authRouter(pool: Pool): Router {
   });
 
   /** Recent activity + security events (owner only). */
-  router.get('/audit', auth, requireOwner, async (_req, res, next) => {
+  router.get('/audit', auth, requireOwner, async (req, res, next) => {
     try {
       const { rows } = await pool.query(
         `SELECT a.id, a.user_email, a.action, a.detail, a.created_at,
                 s.name AS store_name
            FROM audit_log a
            LEFT JOIN stores s ON s.id = a.store_id
+          WHERE a.company_id = $1::uuid
           ORDER BY a.created_at DESC
           LIMIT 200`,
+        [req.user?.companyId],
       );
       res.json(
         rows.map((r) => ({
@@ -460,7 +496,7 @@ export function authRouter(pool: Pool): Router {
       }
       const { email } = parsed.data;
       const { rows } = await pool.query<UserRow>(
-        `SELECT id, email, name, role, store_id, active, created_at, last_login_at
+        `SELECT ${USER_COLS}
            FROM users WHERE email = $1`,
         [email],
       );
@@ -586,13 +622,23 @@ export function authRouter(pool: Pool): Router {
         res.status(400).json({ error: `A ${role} must be assigned to a store` });
         return;
       }
+      if (role !== 'owner') {
+        const { rows: storeRows } = await pool.query(
+          `SELECT id FROM stores WHERE id = $1::uuid AND company_id = $2::uuid`,
+          [storeId, req.user?.companyId],
+        );
+        if (storeRows.length === 0) {
+          res.status(404).json({ error: 'Store not found' });
+          return;
+        }
+      }
       // Unusable random password until they accept the invite.
       const passwordHash = await hashPassword(randomBytes(32).toString('hex'));
       const { rows } = await pool.query<UserRow>(
-        `INSERT INTO users (email, name, password_hash, role, store_id, active)
-         VALUES ($1, $2, $3, $4, $5, FALSE)
-         RETURNING id, email, name, role, store_id, active, created_at, last_login_at`,
-        [email, name, passwordHash, role, role === 'owner' ? null : storeId],
+        `INSERT INTO users (email, name, password_hash, role, store_id, company_id, active)
+         VALUES ($1, $2, $3, $4, $5, $6, FALSE)
+         RETURNING ${USER_COLS}`,
+        [email, name, passwordHash, role, role === 'owner' ? null : storeId, req.user?.companyId],
       );
       const { inviteLink, emailSent } = await sendInvite(rows[0], req);
       res.status(201).json({ ...publicUser(rows[0]), inviteLink, emailSent });
@@ -613,9 +659,9 @@ export function authRouter(pool: Pool): Router {
         return;
       }
       const { rows } = await pool.query<UserRow>(
-        `SELECT id, email, name, role, store_id, active, created_at, last_login_at
-           FROM users WHERE id = $1::uuid`,
-        [req.params.id],
+        `SELECT ${USER_COLS}
+           FROM users WHERE id = $1::uuid AND company_id = $2::uuid`,
+        [req.params.id, req.user?.companyId],
       );
       const user = rows[0];
       if (!user) {
@@ -654,7 +700,7 @@ export function authRouter(pool: Pool): Router {
       const { rows } = await pool.query<UserRow>(
         `UPDATE users SET password_hash = $2, active = TRUE, last_login_at = now()
           WHERE id = $1
-          RETURNING id, email, name, role, store_id, active, created_at, last_login_at`,
+          RETURNING ${USER_COLS}`,
         [row.user_id, passwordHash],
       );
       await pool.query(`UPDATE auth_tokens SET used_at = now() WHERE id = $1`, [
@@ -668,6 +714,84 @@ export function authRouter(pool: Pool): Router {
       });
       res.json({ token, user: publicUser(rows[0]) });
     } catch (err) {
+      next(err);
+    }
+  });
+
+  /* --------------------------------------- companies (platform admin) */
+
+  /** All companies on the platform (platform admin only). */
+  router.get('/companies', auth, requirePlatformAdmin, async (_req, res, next) => {
+    try {
+      const { rows } = await pool.query(
+        `SELECT c.id, c.name, c.created_at,
+                (SELECT COUNT(*)::INTEGER FROM stores s WHERE s.company_id = c.id) AS stores,
+                (SELECT COUNT(*)::INTEGER FROM users u WHERE u.company_id = c.id) AS users
+           FROM companies c
+          ORDER BY c.created_at`,
+      );
+      res.json(
+        rows.map((r) => ({
+          id: r.id,
+          name: r.name,
+          createdAt: r.created_at,
+          stores: r.stores,
+          users: r.users,
+        })),
+      );
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  const createCompanySchema = z.object({
+    companyName: z.string().trim().min(1),
+    ownerName: z.string().trim().min(1),
+    ownerEmail: z.string().trim().toLowerCase().email(),
+  });
+
+  /**
+   * Create a company and invite its owner (platform admin only).
+   * The new owner sets their own password from the invite link,
+   * then adds their stores and people. No public sign-up.
+   */
+  router.post('/companies', auth, requirePlatformAdmin, async (req, res, next) => {
+    try {
+      const parsed = createCompanySchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' });
+        return;
+      }
+      const { companyName, ownerName, ownerEmail } = parsed.data;
+      const { rows: companies } = await pool.query<{ id: string; name: string }>(
+        `INSERT INTO companies (name) VALUES ($1) RETURNING id, name`,
+        [companyName],
+      );
+      const company = companies[0];
+      const passwordHash = await hashPassword(randomBytes(32).toString('hex'));
+      const { rows } = await pool.query<UserRow>(
+        `INSERT INTO users (email, name, password_hash, role, store_id, company_id, active)
+         VALUES ($1, $2, $3, 'owner', NULL, $4, FALSE)
+         RETURNING ${USER_COLS}`,
+        [ownerEmail, ownerName, passwordHash, company.id],
+      );
+      const { inviteLink, emailSent } = await sendInvite(rows[0], req);
+      await logAudit(pool, {
+        user: req.user,
+        action: 'company.created',
+        detail: `Created company ${companyName}, invited owner ${ownerEmail}`,
+      });
+      res.status(201).json({
+        company,
+        owner: publicUser(rows[0]),
+        inviteLink,
+        emailSent,
+      });
+    } catch (err) {
+      if (isPgUniqueViolation(err)) {
+        res.status(409).json({ error: 'That email already has an account' });
+        return;
+      }
       next(err);
     }
   });

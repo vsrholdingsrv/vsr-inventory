@@ -153,7 +153,7 @@ export default function App() {
         {activeTab === 'Reports' && <Reports user={user} />}
         {activeTab === 'Imports' && <Imports user={user} />}
         {activeTab === 'Billing' && <Billing />}
-        {activeTab === 'Users' && <Users />}
+        {activeTab === 'Users' && <Users user={user} />}
         {activeTab === 'Audit' && <Audit />}
       </main>
     </div>

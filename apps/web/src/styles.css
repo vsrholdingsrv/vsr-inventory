@@ -115,3 +115,47 @@ button.linklike {
   cursor: pointer;
   font: inherit;
 }
+
+/* Mobile polish (v0.7.0) */
+input[type="radio"], input[type="checkbox"] { width: auto; }
+input, select, textarea { font-size: 16px; } /* stops iOS zoom-on-focus */
+
+@media (max-width: 640px) {
+  .app { padding: 12px; }
+  .card { padding: 12px; border-radius: 10px; }
+  header.app-header h1 { font-size: 1.25rem; }
+  header.app-header p { font-size: 0.85rem; }
+  .user-chip { width: 100%; justify-content: space-between; }
+
+  /* Tabs become one swipeable strip instead of five wrapped rows. */
+  nav.tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    margin: 10px -12px 14px;
+    padding: 0 12px 4px;
+  }
+  nav.tabs::-webkit-scrollbar { display: none; }
+  nav.tabs button {
+    flex: 0 0 auto;
+    min-height: 44px;
+    padding: 10px 14px;
+    border-radius: 999px;
+  }
+
+  /* Wide tables scroll sideways inside their card, never the page. */
+  table {
+    display: block;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  th, td { padding: 8px 6px; white-space: nowrap; }
+  td .badge { white-space: nowrap; }
+
+  button.primary, button.secondary { min-height: 44px; padding: 10px 16px; }
+  .grid.two { grid-template-columns: 1fr; }
+  .stat { font-size: 1.35rem; }
+  .login-wrap { padding: 12px; align-items: flex-start; padding-top: 8vh; }
+  video.scan-video { max-width: 100%; }
+}

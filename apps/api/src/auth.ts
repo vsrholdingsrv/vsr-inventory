@@ -22,8 +22,12 @@ export interface AuthUser {
   email: string;
   name: string;
   role: Role;
-  /** Employee's store; null for an owner (every store). */
+  /** Employee's store; null for an owner (every store in the company). */
   storeId: string | null;
+  /** Tenancy (v0.8.0): the company this user belongs to. */
+  companyId: string | null;
+  /** Platform admin (the operator): may create new companies. */
+  isPlatformAdmin?: boolean;
 }
 
 declare global {
@@ -120,7 +124,7 @@ export function requireAuth(pool: Pool): RequestHandler {
         return;
       }
       const { rows } = await pool.query(
-        `SELECT u.id, u.email, u.name, u.role, u.store_id
+        `SELECT u.id, u.email, u.name, u.role, u.store_id, u.company_id, u.is_platform_admin
            FROM sessions s
            JOIN users u ON u.id = s.user_id
           WHERE s.token_hash = $1
@@ -138,6 +142,8 @@ export function requireAuth(pool: Pool): RequestHandler {
         name: string;
         role: Role;
         store_id: string | null;
+        company_id: string | null;
+        is_platform_admin: boolean;
       };
       req.user = {
         id: row.id,
@@ -145,6 +151,8 @@ export function requireAuth(pool: Pool): RequestHandler {
         name: row.name,
         role: row.role,
         storeId: row.store_id,
+        companyId: row.company_id,
+        isPlatformAdmin: Boolean(row.is_platform_admin),
       };
       next();
     } catch (err) {
@@ -157,6 +165,19 @@ export function requireAuth(pool: Pool): RequestHandler {
 export function requireOwner(req: Request, res: Response, next: NextFunction) {
   if (req.user?.role !== 'owner') {
     res.status(403).json({ error: 'Owner access only' });
+    return;
+  }
+  next();
+}
+
+/** Platform-admin gate (creates companies). Run after requireAuth. */
+export function requirePlatformAdmin(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) {
+  if (!req.user?.isPlatformAdmin) {
+    res.status(403).json({ error: 'Platform admin access only' });
     return;
   }
   next();
@@ -186,7 +207,7 @@ export function scopeEmployeeToStore(pool: Pool): RequestHandler {
   return async (req: Request, res: Response, next: NextFunction) => {
     try {
       const user = req.user;
-      if (!user || user.role === 'owner') {
+      if (!user) {
         next();
         return;
       }
@@ -195,6 +216,17 @@ export function scopeEmployeeToStore(pool: Pool): RequestHandler {
         (req.body && typeof req.body.storeId === 'string' && req.body.storeId) ||
         null;
       if (!named) {
+        next();
+        return;
+      }
+      if (user.role === 'owner') {
+        // Tenancy: an owner reaches every store in their company —
+        // and no store outside it.
+        const resolved = await resolveStoreId(pool, named, user.companyId);
+        if (!resolved) {
+          res.status(404).json({ error: 'Store not found' });
+          return;
+        }
         next();
         return;
       }
@@ -259,7 +291,7 @@ export function requireRowStore(
 ): RequestHandler {
   return async (req: Request, res: Response, next: NextFunction) => {
     try {
-      if (!req.user || req.user.role === 'owner') {
+      if (!req.user) {
         next();
         return;
       }
@@ -271,15 +303,28 @@ export function requireRowStore(
         next();
         return;
       }
-      const { rows } = await pool.query<{ store_id: string }>(
-        `SELECT store_id FROM ${table} WHERE id = $1::uuid`,
+      const { rows } = await pool.query<{
+        store_id: string;
+        company_id: string | null;
+      }>(
+        `SELECT t.store_id, s.company_id
+           FROM ${table} t
+           JOIN stores s ON s.id = t.store_id
+          WHERE t.id = $1::uuid`,
         [id],
       );
-      if (rows.length > 0 && !canAccessStore(req, rows[0].store_id)) {
-        res
-          .status(403)
-          .json({ error: 'You can only work in your own store' });
-        return;
+      if (rows.length > 0) {
+        if (req.user.role === 'owner') {
+          if (rows[0].company_id !== req.user.companyId) {
+            res.status(404).json({ error: 'Not found' });
+            return;
+          }
+        } else if (!canAccessStore(req, rows[0].store_id)) {
+          res
+            .status(403)
+            .json({ error: 'You can only work in your own store' });
+          return;
+        }
       }
       next();
     } catch (err) {
@@ -306,14 +351,15 @@ export async function logAudit(
 ): Promise<void> {
   try {
     await pool.query(
-      `INSERT INTO audit_log (user_id, user_email, action, detail, store_id)
-       VALUES ($1, $2, $3, $4, $5)`,
+      `INSERT INTO audit_log (user_id, user_email, action, detail, store_id, company_id)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
       [
         entry.user?.id ?? null,
         entry.email ?? entry.user?.email ?? null,
         entry.action,
         entry.detail ?? null,
         entry.storeId ?? entry.user?.storeId ?? null,
+        entry.user?.companyId ?? null,
       ],
     );
   } catch (err) {

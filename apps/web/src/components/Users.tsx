@@ -1,11 +1,15 @@
 import { useEffect, useState } from 'react';
 import {
+  createCompany,
   createUser,
   getStores,
   inviteUser,
+  listCompanies,
   listUsers,
   resendInvite,
   updateUser,
+  type AuthUser,
+  type Company,
   type ManagedUser,
   type Role,
   type Store,
@@ -16,7 +20,7 @@ import {
  * store. Employees see only their own store and cannot open Billing,
  * Stores, Price Book, Commander Pull or this tab.
  */
-export default function Users() {
+export default function Users({ user }: { user: AuthUser }) {
   const [users, setUsers] = useState<ManagedUser[]>([]);
   const [stores, setStores] = useState<Store[]>([]);
   const [error, setError] = useState('');
@@ -32,6 +36,10 @@ export default function Users() {
   const [resetPassword, setResetPassword] = useState('');
   const [inviteMode, setInviteMode] = useState(true);
   const [inviteLink, setInviteLink] = useState('');
+  const [companies, setCompanies] = useState<Company[]>([]);
+  const [companyName, setCompanyName] = useState('');
+  const [companyOwnerName, setCompanyOwnerName] = useState('');
+  const [companyOwnerEmail, setCompanyOwnerEmail] = useState('');
 
   async function refresh() {
     const [u, s] = await Promise.all([listUsers(), getStores()]);
@@ -44,6 +52,9 @@ export default function Users() {
     refresh().catch((err) =>
       setError(err instanceof Error ? err.message : 'Could not load users'),
     );
+    if (user.isPlatformAdmin) {
+      listCompanies().then(setCompanies).catch(() => undefined);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -89,6 +100,39 @@ export default function Users() {
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not add user');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function addCompany(e: React.FormEvent) {
+    e.preventDefault();
+    setError('');
+    setNotice('');
+    setInviteLink('');
+    setBusy(true);
+    try {
+      const res = await createCompany({
+        companyName,
+        ownerName: companyOwnerName,
+        ownerEmail: companyOwnerEmail,
+      });
+      if (res.emailSent) {
+        setNotice(
+          `Company ${companyName} created. Invite emailed to ${companyOwnerEmail} — they set their password, then add their stores and people.`,
+        );
+      } else {
+        setNotice(
+          `Company ${companyName} created. Email sending is not connected yet — share this owner invite link with ${companyOwnerName} directly:`,
+        );
+        setInviteLink(res.inviteLink);
+      }
+      setCompanyName('');
+      setCompanyOwnerName('');
+      setCompanyOwnerEmail('');
+      setCompanies(await listCompanies());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not create company');
     } finally {
       setBusy(false);
     }
@@ -352,6 +396,73 @@ export default function Users() {
           </button>
         </form>
       </div>
+
+      {user.isPlatformAdmin && (
+        <div className="card">
+          <h2 style={{ marginTop: 0 }}>Companies on this platform</h2>
+          <p className="muted">
+            Each company sees only its own stores, products and people.
+            Create a company and invite its owner — they set their own
+            password, then add their stores.
+          </p>
+          <table>
+            <thead>
+              <tr>
+                <th>Company</th>
+                <th>Stores</th>
+                <th>People</th>
+                <th>Since</th>
+              </tr>
+            </thead>
+            <tbody>
+              {companies.map((c) => (
+                <tr key={c.id}>
+                  <td>{c.name}</td>
+                  <td>{c.stores}</td>
+                  <td>{c.users}</td>
+                  <td>{new Date(c.createdAt).toLocaleDateString()}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <h3>New company</h3>
+          <form onSubmit={addCompany}>
+            <div className="grid two">
+              <div className="field">
+                <label htmlFor="company-name">Company name</label>
+                <input
+                  id="company-name"
+                  value={companyName}
+                  onChange={(e) => setCompanyName(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="company-owner-name">Owner name</label>
+                <input
+                  id="company-owner-name"
+                  value={companyOwnerName}
+                  onChange={(e) => setCompanyOwnerName(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="company-owner-email">Owner email</label>
+                <input
+                  id="company-owner-email"
+                  type="email"
+                  value={companyOwnerEmail}
+                  onChange={(e) => setCompanyOwnerEmail(e.target.value)}
+                  required
+                />
+              </div>
+            </div>
+            <button className="primary" type="submit" disabled={busy}>
+              {busy ? 'Creating…' : 'Create company + invite owner'}
+            </button>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

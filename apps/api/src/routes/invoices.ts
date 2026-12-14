@@ -83,7 +83,7 @@ export function invoicesRouter(pool: Pool): Router {
     try {
       const rawStoreId =
         typeof req.query.storeId === 'string' ? req.query.storeId : null;
-      const storeId = rawStoreId ? await resolveStoreId(pool, rawStoreId) : null;
+      const storeId = rawStoreId ? await resolveStoreId(pool, rawStoreId, req.user?.companyId) : null;
       if (rawStoreId && !storeId) {
         res.status(404).json({ error: 'Store not found' });
         return;
@@ -112,10 +112,11 @@ export function invoicesRouter(pool: Pool): Router {
     try {
       const requested = typeof req.query.storeId === 'string' ? req.query.storeId : null;
       const storeId = requested
-        ? await resolveStoreId(pool, requested)
+        ? await resolveStoreId(pool, requested, req.user?.companyId)
         : (
             await pool.query(
-              `SELECT id FROM stores ORDER BY code LIMIT 1`,
+              `SELECT id FROM stores WHERE company_id = $1::uuid ORDER BY code LIMIT 1`,
+              [req.user?.companyId],
             )
           ).rows[0]?.id;
       if (!storeId) {
@@ -124,7 +125,8 @@ export function invoicesRouter(pool: Pool): Router {
       }
       const extracted = await new SampleInvoiceProvider().extract('');
       const { rows: catalog } = await pool.query(
-        `SELECT id, name, barcode, cost_cents FROM products`,
+        `SELECT id, name, barcode, cost_cents FROM products WHERE company_id = $1::uuid`,
+        [req.user?.companyId],
       );
       const matched = matchInvoiceLines(extracted.lines, catalog);
       const draft = await withTransaction(async (client) => {
@@ -197,7 +199,8 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
       return;
     }
     const { rows: catalog } = await pool.query(
-      `SELECT id, name, barcode, cost_cents FROM products`,
+      `SELECT id, name, barcode, cost_cents FROM products WHERE company_id = $1::uuid`,
+        [req.user?.companyId],
     );
     const matched = matchInvoiceLines(body.lines, catalog);
     const draft = await withTransaction(async (client) => {
@@ -270,7 +273,8 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
         [req.params.id],
       );
       const { rows: catalog } = await pool.query(
-        `SELECT id, name, barcode, cost_cents FROM products`,
+        `SELECT id, name, barcode, cost_cents FROM products WHERE company_id = $1::uuid`,
+        [req.user?.companyId],
       );
       const warnings = await draftWarnings(
         pool,
@@ -404,7 +408,8 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
       }
 
       const { rows: catalog } = await pool.query(
-        `SELECT id, name, barcode, cost_cents FROM products`,
+        `SELECT id, name, barcode, cost_cents FROM products WHERE company_id = $1::uuid`,
+        [req.user?.companyId],
       );
       const matched = matchInvoiceLines(extracted.lines, catalog);
 
@@ -520,7 +525,8 @@ router.post('/text', async (req: Request, res: Response, next: NextFunction) => 
       return;
     }
     const { rows: catalog } = await pool.query(
-      `SELECT id, name, barcode, cost_cents FROM products`,
+      `SELECT id, name, barcode, cost_cents FROM products WHERE company_id = $1::uuid`,
+        [req.user?.companyId],
     );
     const matched = matchInvoiceLines(extracted.lines, catalog);
     const draft = await withTransaction(async (client) => {

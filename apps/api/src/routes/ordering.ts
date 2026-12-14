@@ -29,9 +29,9 @@ export function orderingRouter(pool: Pool): Router {
   const router = Router();
 
   // GET /api/ordering/suppliers — all suppliers.
-  router.get('/suppliers', async (_req: Request, res: Response, next: NextFunction) => {
+  router.get('/suppliers', async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const { rows } = await pool.query(`SELECT * FROM suppliers ORDER BY name`);
+      const { rows } = await pool.query(`SELECT * FROM suppliers WHERE company_id = $1::uuid ORDER BY name`, [req.user?.companyId]);
       res.json(rows);
     } catch (err) {
       next(err);
@@ -43,9 +43,9 @@ export function orderingRouter(pool: Pool): Router {
     try {
       const body = supplierSchema.parse(req.body);
       const { rows } = await pool.query(
-        `INSERT INTO suppliers (name, contact, phone, email)
-         VALUES ($1, $2, $3, $4) RETURNING *`,
-        [body.name, body.contact ?? null, body.phone ?? null, body.email ?? null],
+        `INSERT INTO suppliers (name, contact, phone, email, company_id)
+         VALUES ($1, $2, $3, $4, $5) RETURNING *`,
+        [body.name, body.contact ?? null, body.phone ?? null, body.email ?? null, req.user?.companyId],
       );
       res.status(201).json(rows[0]);
     } catch (err) {

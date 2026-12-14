@@ -70,6 +70,11 @@ describe('back-office routes with a fake pool (0.2.0)', () => {
 
   beforeAll(async () => {
     const { pool } = fakePool([
+      // tenancy: store-in-company check (billing subscribe)
+      (q) =>
+        q.sql.includes('FROM stores WHERE id = $1::uuid AND company_id')
+          ? { rows: [{ id: STORE_ID }] }
+          : null,
       // promotions: create + list + quote
       (q) =>
         q.sql.includes('INSERT INTO promotions')

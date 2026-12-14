@@ -74,8 +74,13 @@ export function movementsRouter(pool: Pool): Router {
         params.push(req.query.productId);
         conditions.push(`product_id = $${params.length}::uuid`);
       }
+      // Tenancy: never list another company's ledger.
+      params.push(req.user?.companyId);
+      conditions.push(
+        `store_id IN (SELECT id FROM stores WHERE company_id = $${params.length}::uuid)`,
+      );
       params.push(limit);
-      const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+      const where = `WHERE ${conditions.join(' AND ')}`;
       const { rows } = await pool.query(
         `SELECT id, store_id, product_id, type, qty_delta, cost_cents, note, created_at
            FROM movements ${where}
@@ -105,9 +110,9 @@ export function movementsRouter(pool: Pool): Router {
         // Referenced store/product must exist: otherwise the INSERT fails
         // on the foreign key and surfaces as a 500.
         const { rows: refs } = await client.query(
-          `SELECT (SELECT COUNT(*) FROM stores WHERE id = $1::uuid) AS stores,
-                  (SELECT COUNT(*) FROM products WHERE id = $2::uuid) AS products`,
-          [body.storeId, body.productId],
+          `SELECT (SELECT COUNT(*) FROM stores WHERE id = $1::uuid AND company_id = $3::uuid) AS stores,
+                  (SELECT COUNT(*) FROM products WHERE id = $2::uuid AND company_id = $3::uuid) AS products`,
+          [body.storeId, body.productId, req.user?.companyId],
         );
         if (Number(refs[0]?.stores ?? 0) === 0) {
           throw Object.assign(new Error('Store not found'), { status: 404 });
@@ -168,9 +173,9 @@ export function movementsRouter(pool: Pool): Router {
       const body = cycleCountSchema.parse(req.body);
       const result = await withTransaction(async (client) => {
         const { rows: refs } = await client.query(
-          `SELECT (SELECT COUNT(*) FROM stores WHERE id = $1::uuid) AS stores,
-                  (SELECT COUNT(*) FROM products WHERE id = $2::uuid) AS products`,
-          [body.storeId, body.productId],
+          `SELECT (SELECT COUNT(*) FROM stores WHERE id = $1::uuid AND company_id = $3::uuid) AS stores,
+                  (SELECT COUNT(*) FROM products WHERE id = $2::uuid AND company_id = $3::uuid) AS products`,
+          [body.storeId, body.productId, req.user?.companyId],
         );
         if (Number(refs[0]?.stores ?? 0) === 0) {
           throw Object.assign(new Error('Store not found'), { status: 404 });

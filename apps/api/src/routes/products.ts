@@ -33,7 +33,7 @@ export function productsRouter(pool: Pool): Router {
         typeof req.query.storeId === 'string' ? req.query.storeId : null;
       // A store code (STORE-001) is accepted here, not just a UUID id;
       // anything else that resolves to no store is a 404, never a 500.
-      const storeId = rawStoreId ? await resolveStoreId(pool, rawStoreId) : null;
+      const storeId = rawStoreId ? await resolveStoreId(pool, rawStoreId, req.user?.companyId) : null;
       if (rawStoreId && !storeId) {
         res.status(404).json({ error: 'Store not found' });
         return;
@@ -52,7 +52,8 @@ export function productsRouter(pool: Pool): Router {
       }
       const { rows } = await pool.query(
         `SELECT id, barcode, name, category, cost_cents, price_cents
-             FROM products ORDER BY name`,
+             FROM products WHERE company_id = $1::uuid ORDER BY name`,
+        [req.user?.companyId],
       );
       res.json(rows);
     } catch (err) {
@@ -74,9 +75,9 @@ export function productsRouter(pool: Pool): Router {
                 COALESCE(SUM(oh.on_hand), 0)::INTEGER AS on_hand_total
            FROM products p
            LEFT JOIN store_product_on_hand oh ON oh.product_id = p.id
-          WHERE p.id = $1::uuid
+          WHERE p.id = $1::uuid AND p.company_id = $2::uuid
           GROUP BY p.id`,
-        [req.params.id],
+        [req.params.id, req.user?.companyId],
       );
       if (rows.length === 0) {
         res.status(404).json({ error: 'Product not found' });
@@ -107,9 +108,12 @@ export function productsRouter(pool: Pool): Router {
           ? Math.round(((priceCents - body.costCents) / body.costCents) * 100 * 100) / 100
           : 30);
       const storeId = body.storeId
-        ? await resolveStoreId(pool, body.storeId)
+        ? await resolveStoreId(pool, body.storeId, req.user?.companyId)
         : (
-            await pool.query(`SELECT id FROM stores ORDER BY code LIMIT 1`)
+            await pool.query(
+              `SELECT id FROM stores WHERE company_id = $1::uuid ORDER BY code LIMIT 1`,
+              [req.user?.companyId],
+            )
           ).rows[0]?.id;
       if (!storeId) {
         res.status(404).json({ error: 'Store not found' });
@@ -121,9 +125,9 @@ export function productsRouter(pool: Pool): Router {
         // (withTransaction uses the module pool, so it can't run against
         // a caller-supplied pool — sequential + cleanup instead.)
         const { rows } = await pool.query(
-          `INSERT INTO products (barcode, name, category, cost_cents, price_cents)
-           VALUES ($1, $2, $3, $4, $5) RETURNING *`,
-          [body.barcode, body.name, body.category ?? null, body.costCents, priceCents],
+          `INSERT INTO products (barcode, name, category, cost_cents, price_cents, company_id)
+           VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+          [body.barcode, body.name, body.category ?? null, body.costCents, priceCents, req.user?.companyId],
         );
         try {
           await pool.query(
@@ -171,10 +175,11 @@ export function productsRouter(pool: Pool): Router {
     try {
       const requested = typeof req.body?.storeId === 'string' ? req.body.storeId : null;
       const storeId = requested
-        ? await resolveStoreId(pool, requested)
+        ? await resolveStoreId(pool, requested, req.user?.companyId)
         : (
             await pool.query(
-              `SELECT id FROM stores ORDER BY code LIMIT 1`,
+              `SELECT id FROM stores WHERE company_id = $1::uuid ORDER BY code LIMIT 1`,
+              [req.user?.companyId],
             )
           ).rows[0]?.id;
       if (!storeId) {

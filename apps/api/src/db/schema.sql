@@ -522,3 +522,83 @@ CREATE TABLE IF NOT EXISTS auth_tokens (
 );
 CREATE INDEX IF NOT EXISTS idx_auth_tokens_user
   ON auth_tokens (user_id, purpose);
+
+-- --------------------------------------------- company tenancy (v0.8.0)
+-- One deployment, many companies. Every store, product, user,
+-- supplier and lottery game belongs to exactly one company; owners
+-- see only their own company's stores and catalog. Existing data is
+-- backfilled into the first company. Idempotent on every boot.
+CREATE TABLE IF NOT EXISTS companies (
+  id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name       TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+ALTER TABLE stores        ADD COLUMN IF NOT EXISTS company_id UUID REFERENCES companies(id);
+ALTER TABLE products      ADD COLUMN IF NOT EXISTS company_id UUID REFERENCES companies(id);
+ALTER TABLE users         ADD COLUMN IF NOT EXISTS company_id UUID REFERENCES companies(id);
+ALTER TABLE suppliers     ADD COLUMN IF NOT EXISTS company_id UUID REFERENCES companies(id);
+ALTER TABLE lottery_games ADD COLUMN IF NOT EXISTS company_id UUID REFERENCES companies(id);
+ALTER TABLE audit_log     ADD COLUMN IF NOT EXISTS company_id UUID REFERENCES companies(id);
+ALTER TABLE users         ADD COLUMN IF NOT EXISTS is_platform_admin BOOLEAN NOT NULL DEFAULT FALSE;
+
+DO $$
+DECLARE
+  default_company UUID;
+BEGIN
+  SELECT id INTO default_company FROM companies ORDER BY created_at LIMIT 1;
+  IF default_company IS NULL THEN
+    INSERT INTO companies (name) VALUES ('VSR Holdings')
+    RETURNING id INTO default_company;
+  END IF;
+  UPDATE stores        SET company_id = default_company WHERE company_id IS NULL;
+  UPDATE products      SET company_id = default_company WHERE company_id IS NULL;
+  UPDATE users         SET company_id = default_company WHERE company_id IS NULL;
+  UPDATE suppliers     SET company_id = default_company WHERE company_id IS NULL;
+  UPDATE lottery_games SET company_id = default_company WHERE company_id IS NULL;
+  UPDATE audit_log     SET company_id = default_company WHERE company_id IS NULL;
+  -- The earliest owner administers the platform (creates companies).
+  IF NOT EXISTS (SELECT 1 FROM users WHERE is_platform_admin) THEN
+    UPDATE users SET is_platform_admin = TRUE
+     WHERE id = (SELECT id FROM users WHERE role = 'owner'
+                  ORDER BY created_at LIMIT 1);
+  END IF;
+END $$;
+
+-- Store codes and barcodes are unique per company, not globally.
+DO $$
+DECLARE
+  c RECORD;
+BEGIN
+  FOR c IN
+    SELECT conname, conrelid::regclass::text AS tbl
+      FROM pg_constraint
+     WHERE contype = 'u'
+       AND conrelid IN ('stores'::regclass, 'products'::regclass)
+       AND pg_get_constraintdef(oid) NOT LIKE '%company_id%'
+  LOOP
+    EXECUTE format('ALTER TABLE %I DROP CONSTRAINT %I', c.tbl, c.conname);
+  END LOOP;
+END $$;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_stores_company_code
+  ON stores (company_id, code);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_products_company_barcode
+  ON products (company_id, barcode);
+CREATE INDEX IF NOT EXISTS idx_users_company ON users (company_id);
+CREATE INDEX IF NOT EXISTS idx_stores_company ON stores (company_id);
+-- Lottery game numbers are unique per company too.
+DO $$
+DECLARE
+  c RECORD;
+BEGIN
+  FOR c IN
+    SELECT conname FROM pg_constraint
+     WHERE contype = 'u'
+       AND conrelid = 'lottery_games'::regclass
+       AND pg_get_constraintdef(oid) NOT LIKE '%company_id%'
+  LOOP
+    EXECUTE format('ALTER TABLE lottery_games DROP CONSTRAINT %I', c.conname);
+  END LOOP;
+END $$;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_lottery_games_company_number
+  ON lottery_games (company_id, game_number);

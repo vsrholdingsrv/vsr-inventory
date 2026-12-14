@@ -59,6 +59,8 @@ describe('session tokens', () => {
 
 /* ------------------------------------------------------- in-memory fake DB */
 
+const COMPANY = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+
 interface FakeUser {
   id: string;
   email: string;
@@ -66,6 +68,8 @@ interface FakeUser {
   password_hash: string;
   role: 'owner' | 'manager' | 'employee';
   store_id: string | null;
+  company_id: string;
+  is_platform_admin: boolean;
   active: boolean;
   created_at: string;
   last_login_at: string | null;
@@ -96,22 +100,31 @@ function fakeDb() {
     const s = sql.replace(/\s+/g, ' ');
     if (s.includes('COUNT(*)') && s.includes("role = 'owner'")) {
       const n = users.filter(
-        (u) => u.role === 'owner' && u.active && u.id !== params[0],
+        (u) => u.role === 'owner' && u.active && u.id !== params[0] && u.company_id === params[1],
       ).length;
       return { rows: [{ n: String(n) }] };
     }
     if (s.includes('COUNT(*) AS n FROM users')) {
       return { rows: [{ n: String(users.length) }] };
     }
+    if (s.includes('FROM companies')) {
+      return { rows: [{ id: COMPANY, name: 'VSR Holdings', created_at: new Date().toISOString(), stores: 2, users: users.length }] };
+    }
+    if (s.includes('INSERT INTO companies')) {
+      return { rows: [{ id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', name: params[0] }] };
+    }
     if (s.includes('INSERT INTO users')) {
-      const isSetup = params.length === 3;
+      const isSetup = s.includes('is_platform_admin)');
+      const isCompanyOwner = !isSetup && params.length === 4;
       const user: FakeUser = {
         id: `00000000-0000-4000-8000-${String(++userSeq).padStart(12, '0')}`,
         email: params[0] as string,
         name: params[1] as string,
         password_hash: params[2] as string,
-        role: isSetup ? 'owner' : (params[3] as FakeUser['role']),
-        store_id: isSetup ? null : ((params[4] as string | null) ?? null),
+        role: isSetup || isCompanyOwner ? 'owner' : (params[3] as FakeUser['role']),
+        store_id: isSetup || isCompanyOwner ? null : ((params[4] as string | null) ?? null),
+        company_id: (isSetup || isCompanyOwner ? params[3] : params[5]) as string,
+        is_platform_admin: isSetup,
         active: !s.includes('FALSE'),
         created_at: new Date().toISOString(),
         last_login_at: null,
@@ -146,6 +159,8 @@ function fakeDb() {
             name: user.name,
             role: user.role,
             store_id: user.store_id,
+            company_id: user.company_id,
+            is_platform_admin: user.is_platform_admin,
           },
         ],
       };
@@ -171,7 +186,7 @@ function fakeDb() {
     }
     if (s.includes('FROM users u')) {
       return {
-        rows: users.map((u) => ({
+        rows: users.filter((u) => u.company_id === params[0]).map((u) => ({
           ...u,
           store_name: u.store_id === STORE_A ? 'Home Store' : null,
           pending_invite: authTokens.some(
@@ -185,7 +200,7 @@ function fakeDb() {
       };
     }
     if (s.includes('FROM users WHERE id = $1::uuid')) {
-      return { rows: users.filter((u) => u.id === params[0]) };
+      return { rows: users.filter((u) => u.id === params[0] && u.company_id === params[1]) };
     }
     if (s.includes('UPDATE users SET name = COALESCE')) {
       const user = users.find((u) => u.id === params[0]);
@@ -197,10 +212,12 @@ function fakeDb() {
       return { rows: [user] };
     }
     if (s.includes('SELECT id FROM stores WHERE id = $1::uuid')) {
+      const inCompany = params.length < 2 || params[1] === COMPANY;
       return {
-        rows: [STORE_A, STORE_B].includes(params[0] as string)
-          ? [{ id: params[0] }]
-          : [],
+        rows:
+          inCompany && [STORE_A, STORE_B].includes(params[0] as string)
+            ? [{ id: params[0] }]
+            : [],
       };
     }
     if (s.includes('INSERT INTO audit_log')) {
@@ -286,13 +303,13 @@ function fakeDb() {
       if (user) user.password_hash = params[1] as string;
       return { rows: [] };
     }
-    if (s.includes('SELECT store_id FROM promotions')) {
+    if (s.includes('FROM promotions t')) {
       return {
         rows:
           params[0] === PROMO_OWN
-            ? [{ store_id: STORE_A }]
+            ? [{ store_id: STORE_A, company_id: COMPANY }]
             : params[0] === PROMO_OTHER
-              ? [{ store_id: STORE_B }]
+              ? [{ store_id: STORE_B, company_id: COMPANY }]
               : [],
       };
     }
@@ -839,5 +856,106 @@ describe('password recovery + invites', () => {
       body: { token: 'not-a-real-token-value', password: 'new-pass-123' },
     });
     expect(bad.status).toBe(400);
+  });
+});
+
+/* ------------------------------------------------ tenancy (v0.8.0) */
+
+describe('company tenancy isolation', () => {
+  let server: ReturnType<Express['listen']>;
+  let base: string;
+  let adminToken = '';
+  const db = fakeDb();
+
+  const call = async (
+    path: string,
+    init: { method?: string; token?: string; body?: unknown } = {},
+  ) => {
+    const res = await fetch(`${base}${path}`, {
+      method: init.method ?? 'GET',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(init.token ? { Authorization: `Bearer ${init.token}` } : {}),
+      },
+      body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+    });
+    return { status: res.status, json: (await res.json()) as Record<string, any> };
+  };
+
+  beforeAll(async () => {
+    const app = express();
+    app.use(express.json());
+    const auth = requireAuth(db.pool);
+    const storeScope = scopeEmployeeToStore(db.pool);
+    app.use('/api/auth', authRouter(db.pool));
+    app.get('/api/thing', auth, storeScope, (_req, res) => res.json({ ok: true }));
+    await new Promise<void>((resolve) => { server = app.listen(0, () => resolve()); });
+    base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const setup = await call('/api/auth/setup', {
+      method: 'POST',
+      body: { name: 'Admin', email: 'admin@platform.example', password: 'admin-pass-1' },
+    });
+    adminToken = setup.json.token;
+    expect(setup.json.user.isPlatformAdmin).toBe(true);
+  });
+
+  afterAll(() => server.close());
+
+  it('platform admin creates a company and invites its owner', async () => {
+    const created = await call('/api/auth/companies', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        companyName: 'Second Store Co',
+        ownerName: 'Second Owner',
+        ownerEmail: 'owner@second.example',
+      },
+    });
+    expect(created.status).toBe(201);
+    expect(created.json.company.name).toBe('Second Store Co');
+    const inviteToken = (created.json.inviteLink as string).split('?invite=')[1];
+
+    const accept = await call('/api/auth/accept-invite', {
+      method: 'POST',
+      body: { token: inviteToken, password: 'second-pass-1' },
+    });
+    expect(accept.status).toBe(200);
+    expect(accept.json.user.isPlatformAdmin).toBe(false);
+    const secondToken = accept.json.token as string;
+
+    // The second owner sees only their own people — not the admin.
+    const users = await call('/api/auth/users', { token: secondToken });
+    expect(users.status).toBe(200);
+    const emails = (users.json as { email: string }[]).map((u) => u.email);
+    expect(emails).toEqual(['owner@second.example']);
+
+    // The admin's user list does not include the second owner.
+    const adminUsers = await call('/api/auth/users', { token: adminToken });
+    const adminEmails = (adminUsers.json as { email: string }[]).map((u) => u.email);
+    expect(adminEmails).toEqual(['admin@platform.example']);
+
+    // A non-admin owner cannot create companies or list them.
+    expect((await call('/api/auth/companies', { token: secondToken })).status).toBe(403);
+    const denied = await call('/api/auth/companies', {
+      method: 'POST',
+      token: secondToken,
+      body: { companyName: 'Nope', ownerName: 'N', ownerEmail: 'n@nope.example' },
+    });
+    expect(denied.status).toBe(403);
+  });
+
+  it('owner naming another company store is a 404, own store passes', async () => {
+    // STORE_A belongs to the platform company in this fake.
+    const own = await call(`/api/thing?storeId=${STORE_A}`, { token: adminToken });
+    expect(own.status).toBe(200);
+
+    const login = await call('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'owner@second.example', password: 'second-pass-1' },
+    });
+    const other = await call(`/api/thing?storeId=${STORE_A}`, {
+      token: login.json.token as string,
+    });
+    expect(other.status).toBe(404);
   });
 });

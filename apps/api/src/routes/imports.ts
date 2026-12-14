@@ -92,10 +92,11 @@ async function classify(
   pool: Pool,
   storeId: string,
   rows: SalesCsvRow[],
+  companyId?: string | null,
 ): Promise<{ lines: ClassifiedLine[]; catalogCost: Map<string, number>; shelfPrice: Map<string, number> }> {
   const [{ rows: catalog }, { rows: stock }, { rows: prices }] =
     await Promise.all([
-      pool.query(`SELECT id, name, barcode, cost_cents, price_cents FROM products`),
+      pool.query(`SELECT id, name, barcode, cost_cents, price_cents FROM products WHERE company_id = $1::uuid`, [companyId]),
       pool.query(
         `SELECT product_id, on_hand FROM store_inventory WHERE store_id = $1::uuid`,
         [storeId],
@@ -212,7 +213,7 @@ export function importsRouter(pool: Pool): Router {
         });
         return;
       }
-      const { lines, shelfPrice } = await classify(pool, storeId, result.rows);
+      const { lines, shelfPrice } = await classify(pool, storeId, result.rows, req.user?.companyId);
       const duplicate = await duplicateOf(storeId, csvText);
       res.json({
         fatal: null,
@@ -250,7 +251,7 @@ export function importsRouter(pool: Pool): Router {
         });
         return;
       }
-      const { lines, catalogCost, shelfPrice } = await classify(pool, storeId, result.rows);
+      const { lines, catalogCost, shelfPrice } = await classify(pool, storeId, result.rows, req.user?.companyId);
       const summary = summarize(lines, shelfPrice);
       if (summary.postedCount === 0) {
         res.status(400).json({

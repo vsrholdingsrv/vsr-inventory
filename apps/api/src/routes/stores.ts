@@ -39,9 +39,10 @@ export function storesRouter(pool: Pool): Router {
                 (SELECT mode() WITHIN GROUP (ORDER BY ps.margin_pct)
                    FROM product_stores ps WHERE ps.store_id = s.id) AS margin_pct
            FROM stores s
-          WHERE ($1::uuid IS NULL OR s.id = $1::uuid)
+          WHERE s.company_id = $2::uuid
+            AND ($1::uuid IS NULL OR s.id = $1::uuid)
           ORDER BY s.code`,
-        [employeeStoreId],
+        [employeeStoreId, req.user?.companyId],
       );
       res.json(rows);
     } catch (err) {
@@ -51,7 +52,7 @@ export function storesRouter(pool: Pool): Router {
 
   router.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const storeId = await resolveStoreId(pool, req.params.id);
+      const storeId = await resolveStoreId(pool, req.params.id, req.user?.companyId);
       if (!storeId) {
         res.status(404).json({ error: 'Store not found' });
         return;
@@ -79,8 +80,8 @@ export function storesRouter(pool: Pool): Router {
     try {
       const body = createStoreSchema.parse(req.body);
       const { rows } = await pool.query(
-        `INSERT INTO stores (code, name, city, state, address, is_home, register_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+        `INSERT INTO stores (code, name, city, state, address, is_home, register_id, company_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
         [
           body.code,
           body.name,
@@ -89,6 +90,7 @@ export function storesRouter(pool: Pool): Router {
           body.address ?? null,
           body.isHome ?? false,
           body.registerId ?? null,
+          req.user?.companyId,
         ],
       );
       res.status(201).json(rows[0]);
@@ -139,7 +141,7 @@ export function storesRouter(pool: Pool): Router {
         res.status(400).json({ error: 'Nothing to update' });
         return;
       }
-      const storeId = await resolveStoreId(pool, req.params.id);
+      const storeId = await resolveStoreId(pool, req.params.id, req.user?.companyId);
       if (!storeId) {
         res.status(404).json({ error: 'Store not found' });
         return;
@@ -176,7 +178,7 @@ export function storesRouter(pool: Pool): Router {
         return;
       }
 
-      const storeId = await resolveStoreId(pool, req.params.id);
+      const storeId = await resolveStoreId(pool, req.params.id, req.user?.companyId);
       if (!storeId) {
         res.status(404).json({ error: 'Store not found' });
         return;
