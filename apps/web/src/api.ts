@@ -1197,6 +1197,8 @@ export interface ManagedUser extends AuthUser {
   storeName: string | null;
   createdAt: string;
   lastLoginAt: string | null;
+  /** Invited but has not set a password yet. */
+  pendingInvite?: boolean;
 }
 
 /** True when no account exists yet and the owner setup screen should show. */
@@ -1290,6 +1292,73 @@ export interface AuditEntry {
   detail: string | null;
   storeName: string | null;
   createdAt: string;
+}
+
+/* Password recovery + invites (v0.6.0). */
+
+export async function forgotPassword(
+  email: string,
+): Promise<{ message: string; mailConfigured: boolean }> {
+  return request('/api/auth/forgot', {
+    method: 'POST',
+    body: JSON.stringify({ email }),
+  });
+}
+
+export async function tokenInfo(token: string): Promise<{
+  valid: boolean;
+  purpose?: 'reset' | 'invite';
+  email?: string;
+  name?: string;
+}> {
+  return request('/api/auth/token-info', {
+    method: 'POST',
+    body: JSON.stringify({ token }),
+  });
+}
+
+export async function resetPassword(token: string, password: string): Promise<void> {
+  await request('/api/auth/reset', {
+    method: 'POST',
+    body: JSON.stringify({ token, password }),
+  });
+}
+
+/** Accept an invite: sets the password, activates, stores the session. */
+export async function acceptInvite(
+  token: string,
+  password: string,
+): Promise<AuthUser> {
+  const res = await request<{ token: string; user: AuthUser }>(
+    '/api/auth/accept-invite',
+    { method: 'POST', body: JSON.stringify({ token, password }) },
+  );
+  setToken(res.token);
+  return res.user;
+}
+
+export interface InviteResult {
+  inviteLink: string;
+  emailSent: boolean;
+}
+
+export async function inviteUser(input: {
+  name: string;
+  email: string;
+  role: Role;
+  storeId?: string;
+}): Promise<AuthUser & InviteResult> {
+  return request('/api/auth/users/invite', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function resendInvite(id: string): Promise<InviteResult> {
+  return request(`/api/auth/users/${encodeURIComponent(id)}/resend-invite`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
 }
 
 /** Recent activity + security events (owner only). */

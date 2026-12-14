@@ -505,3 +505,20 @@ CREATE TABLE IF NOT EXISTS sales_import_lines (
 );
 CREATE INDEX IF NOT EXISTS idx_sales_import_lines_import
   ON sales_import_lines (import_id);
+
+-- --------------------------------- password reset + invites (v0.6.0)
+-- One-time links for password recovery and employee invitations.
+-- Only the SHA-256 hash is stored; a link works once, then it is dead.
+-- Invited users exist with active = FALSE and an unusable random
+-- password until they accept and choose their own.
+CREATE TABLE IF NOT EXISTS auth_tokens (
+  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id     UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  purpose     TEXT NOT NULL CHECK (purpose IN ('reset', 'invite')),
+  token_hash  TEXT NOT NULL UNIQUE,
+  expires_at  TIMESTAMPTZ NOT NULL,
+  used_at     TIMESTAMPTZ,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_auth_tokens_user
+  ON auth_tokens (user_id, purpose);

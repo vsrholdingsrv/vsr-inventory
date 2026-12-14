@@ -1,11 +1,13 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { Pool } from 'pg';
 import { z } from 'zod';
+import { randomBytes } from 'node:crypto';
 import {
   createSession,
   hashPassword,
   hashToken,
   logAudit,
+  newSessionToken,
   requireAuth,
   requireOwner,
   verifyPassword,
@@ -13,6 +15,7 @@ import {
   type Role,
 } from '../auth';
 import { isPgUniqueViolation, isUuid } from '../db';
+import { appUrl, mailConfigured, sendMail } from '../mailer';
 
 /**
  * /api/auth — login, first-run owner setup, and owner user admin.
@@ -218,7 +221,12 @@ export function authRouter(pool: Pool): Router {
     try {
       const { rows } = await pool.query<UserRow>(
         `SELECT u.id, u.email, u.name, u.role, u.store_id, u.active,
-                u.created_at, u.last_login_at, s.name AS store_name
+                u.created_at, u.last_login_at, s.name AS store_name,
+                EXISTS (
+                  SELECT 1 FROM auth_tokens t
+                   WHERE t.user_id = u.id AND t.purpose = 'invite'
+                     AND t.used_at IS NULL AND t.expires_at > now()
+                ) AS pending_invite
            FROM users u
            LEFT JOIN stores s ON s.id = u.store_id
           ORDER BY u.role, u.name`,
@@ -229,6 +237,9 @@ export function authRouter(pool: Pool): Router {
           storeName: r.store_name ?? null,
           createdAt: r.created_at,
           lastLoginAt: r.last_login_at,
+          pendingInvite: Boolean(
+            (r as UserRow & { pending_invite?: boolean }).pending_invite,
+          ),
         })),
       );
     } catch (err) {
@@ -384,6 +395,278 @@ export function authRouter(pool: Pool): Router {
           createdAt: r.created_at,
         })),
       );
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  /* ---------------------------------- password recovery + invites */
+
+  const RESET_TTL_MS = 60 * 60 * 1000; // 1 hour
+  const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+
+  async function issueToken(
+    userId: string,
+    purpose: 'reset' | 'invite',
+    ttlMs: number,
+  ): Promise<string> {
+    const token = newSessionToken();
+    // A fresh link kills older unused links for the same purpose.
+    await pool.query(
+      `UPDATE auth_tokens SET used_at = now()
+        WHERE user_id = $1 AND purpose = $2 AND used_at IS NULL`,
+      [userId, purpose],
+    );
+    await pool.query(
+      `INSERT INTO auth_tokens (user_id, purpose, token_hash, expires_at)
+       VALUES ($1, $2, $3, $4)`,
+      [userId, purpose, hashToken(token), new Date(Date.now() + ttlMs)],
+    );
+    return token;
+  }
+
+  async function findToken(token: string, purpose: 'reset' | 'invite') {
+    const { rows } = await pool.query(
+      `SELECT t.id, t.user_id, t.expires_at, t.used_at,
+              u.email, u.name, u.role, u.store_id, u.active
+         FROM auth_tokens t
+         JOIN users u ON u.id = t.user_id
+        WHERE t.token_hash = $1 AND t.purpose = $2`,
+      [hashToken(token), purpose],
+    );
+    const row = rows[0];
+    if (!row || row.used_at || new Date(row.expires_at) <= new Date()) {
+      return null;
+    }
+    return row;
+  }
+
+  const forgotSchema = z.object({
+    email: z.string().trim().toLowerCase().email(),
+  });
+
+  /**
+   * Forgot password (public). Always the same answer, whether or not
+   * the email has an account — no account enumeration. When mail is
+   * not connected yet the link simply is not emailed; the owner can
+   * still reset from the Users tab.
+   */
+  router.post('/forgot', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = forgotSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Enter your email' });
+        return;
+      }
+      const { email } = parsed.data;
+      const { rows } = await pool.query<UserRow>(
+        `SELECT id, email, name, role, store_id, active, created_at, last_login_at
+           FROM users WHERE email = $1`,
+        [email],
+      );
+      const user = rows[0];
+      if (user && user.active) {
+        const token = await issueToken(user.id, 'reset', RESET_TTL_MS);
+        const link = `${appUrl()}/?reset=${token}`;
+        const mail = await sendMail({
+          to: email,
+          subject: 'Reset your VSR Inventory password',
+          text: `Hi ${user.name},\n\nReset your VSR Inventory password here (link works once, expires in 1 hour):\n${link}\n\nIf you did not ask for this, ignore this email.`,
+        });
+        await logAudit(pool, {
+          email,
+          action: 'auth.reset_requested',
+          detail: mail.sent
+            ? 'Password reset link emailed'
+            : 'Password reset requested (no email provider connected — link not sent)',
+        });
+      }
+      res.json({
+        ok: true,
+        message:
+          'If that email has an account, a reset link is on its way. It works once and expires in 1 hour.',
+        mailConfigured: mailConfigured(),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  const tokenPasswordSchema = z.object({
+    token: z.string().min(10),
+    password: z.string().min(8),
+  });
+
+  /** What a reset/invite link is for (public, token-gated). */
+  router.post('/token-info', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const token = typeof req.body?.token === 'string' ? req.body.token : '';
+      for (const purpose of ['reset', 'invite'] as const) {
+        const row = await findToken(token, purpose);
+        if (row) {
+          res.json({ valid: true, purpose, email: row.email, name: row.name });
+          return;
+        }
+      }
+      res.json({ valid: false });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  /** Set a new password from a reset link (public, single-use). */
+  router.post('/reset', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = tokenPasswordSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Password must be at least 8 characters' });
+        return;
+      }
+      const row = await findToken(parsed.data.token, 'reset');
+      if (!row) {
+        res.status(400).json({
+          error: 'This reset link is invalid or expired. Ask for a new one.',
+        });
+        return;
+      }
+      const passwordHash = await hashPassword(parsed.data.password);
+      await pool.query(`UPDATE users SET password_hash = $2 WHERE id = $1`, [
+        row.user_id,
+        passwordHash,
+      ]);
+      await pool.query(`UPDATE auth_tokens SET used_at = now() WHERE id = $1`, [
+        row.id,
+      ]);
+      await pool.query(`DELETE FROM sessions WHERE user_id = $1`, [row.user_id]);
+      await logAudit(pool, {
+        email: row.email,
+        action: 'auth.password_reset_link',
+        detail: 'Password reset via emailed link; signed out everywhere',
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  const inviteSchema = z.object({
+    name: z.string().trim().min(1),
+    email: z.string().trim().toLowerCase().email(),
+    role: z.enum(['owner', 'manager', 'employee']),
+    storeId: z.string().uuid().optional(),
+  });
+
+  async function sendInvite(user: UserRow, req: Request) {
+    const token = await issueToken(user.id, 'invite', INVITE_TTL_MS);
+    const link = `${appUrl()}/?invite=${token}`;
+    const mail = await sendMail({
+      to: user.email,
+      subject: 'You are invited to VSR Inventory',
+      text: `Hi ${user.name},\n\nYou have been invited to VSR Inventory as ${user.role === 'owner' ? 'an owner' : `a ${user.role}`}. Set your password here (link works once, expires in 7 days):\n${link}`,
+    });
+    await logAudit(pool, {
+      user: req.user,
+      action: 'user.invited',
+      detail: `Invited ${user.email} as ${user.role}${mail.sent ? ' (email sent)' : ' (link to share — no email provider connected)'}`,
+      storeId: user.store_id,
+    });
+    return { inviteLink: link, emailSent: mail.sent };
+  }
+
+  /** Invite a person (owner). They set their own password. */
+  router.post('/users/invite', auth, requireOwner, async (req, res, next) => {
+    try {
+      const parsed = inviteSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' });
+        return;
+      }
+      const { name, email, role, storeId } = parsed.data;
+      if (role !== 'owner' && !storeId) {
+        res.status(400).json({ error: `A ${role} must be assigned to a store` });
+        return;
+      }
+      // Unusable random password until they accept the invite.
+      const passwordHash = await hashPassword(randomBytes(32).toString('hex'));
+      const { rows } = await pool.query<UserRow>(
+        `INSERT INTO users (email, name, password_hash, role, store_id, active)
+         VALUES ($1, $2, $3, $4, $5, FALSE)
+         RETURNING id, email, name, role, store_id, active, created_at, last_login_at`,
+        [email, name, passwordHash, role, role === 'owner' ? null : storeId],
+      );
+      const { inviteLink, emailSent } = await sendInvite(rows[0], req);
+      res.status(201).json({ ...publicUser(rows[0]), inviteLink, emailSent });
+    } catch (err) {
+      if (isPgUniqueViolation(err)) {
+        res.status(409).json({ error: 'That email already has an account' });
+        return;
+      }
+      next(err);
+    }
+  });
+
+  /** Fresh invite link for someone who has not accepted yet (owner). */
+  router.post('/users/:id/resend-invite', auth, requireOwner, async (req, res, next) => {
+    try {
+      if (!isUuid(req.params.id)) {
+        res.status(404).json({ error: 'User not found' });
+        return;
+      }
+      const { rows } = await pool.query<UserRow>(
+        `SELECT id, email, name, role, store_id, active, created_at, last_login_at
+           FROM users WHERE id = $1::uuid`,
+        [req.params.id],
+      );
+      const user = rows[0];
+      if (!user) {
+        res.status(404).json({ error: 'User not found' });
+        return;
+      }
+      if (user.active) {
+        res.status(400).json({
+          error: 'This person already accepted and can sign in. Use Reset password instead.',
+        });
+        return;
+      }
+      const { inviteLink, emailSent } = await sendInvite(user, req);
+      res.json({ inviteLink, emailSent });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  /** Accept an invite: choose a password, account activates, signed in. */
+  router.post('/accept-invite', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = tokenPasswordSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Password must be at least 8 characters' });
+        return;
+      }
+      const row = await findToken(parsed.data.token, 'invite');
+      if (!row) {
+        res.status(400).json({
+          error: 'This invite link is invalid or expired. Ask the owner for a new one.',
+        });
+        return;
+      }
+      const passwordHash = await hashPassword(parsed.data.password);
+      const { rows } = await pool.query<UserRow>(
+        `UPDATE users SET password_hash = $2, active = TRUE, last_login_at = now()
+          WHERE id = $1
+          RETURNING id, email, name, role, store_id, active, created_at, last_login_at`,
+        [row.user_id, passwordHash],
+      );
+      await pool.query(`UPDATE auth_tokens SET used_at = now() WHERE id = $1`, [
+        row.id,
+      ]);
+      const token = await createSession(pool, row.user_id);
+      await logAudit(pool, {
+        user: publicUser(rows[0]),
+        action: 'user.invite_accepted',
+        detail: `${row.email} accepted the invite and set a password`,
+      });
+      res.json({ token, user: publicUser(rows[0]) });
     } catch (err) {
       next(err);
     }

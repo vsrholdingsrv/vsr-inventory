@@ -83,7 +83,10 @@ export default function App() {
     );
   }
 
-  if (!user) {
+  // A reset/invite link always lands on the set-password screen,
+  // even if someone is already signed in on this device.
+  const linkParams = new URLSearchParams(window.location.search);
+  if (!user || linkParams.has('reset') || linkParams.has('invite')) {
     return <Login onSignedIn={setUser} />;
   }
 

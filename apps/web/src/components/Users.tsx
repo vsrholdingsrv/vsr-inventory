@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react';
 import {
   createUser,
   getStores,
+  inviteUser,
   listUsers,
+  resendInvite,
   updateUser,
   type ManagedUser,
   type Role,
@@ -28,6 +30,8 @@ export default function Users() {
   const [storeId, setStoreId] = useState('');
   const [resetting, setResetting] = useState<ManagedUser | null>(null);
   const [resetPassword, setResetPassword] = useState('');
+  const [inviteMode, setInviteMode] = useState(true);
+  const [inviteLink, setInviteLink] = useState('');
 
   async function refresh() {
     const [u, s] = await Promise.all([listUsers(), getStores()]);
@@ -47,18 +51,38 @@ export default function Users() {
     e.preventDefault();
     setError('');
     setNotice('');
+    setInviteLink('');
     setBusy(true);
     try {
-      await createUser({
-        name,
-        email,
-        password,
-        role,
-        storeId: role === 'owner' ? undefined : storeId,
-      });
-      setNotice(
-        `${name} can now sign in as ${role === 'owner' ? 'an owner' : role === 'manager' ? 'a manager' : 'an employee'}. Share the password with them directly.`,
-      );
+      if (inviteMode) {
+        const res = await inviteUser({
+          name,
+          email,
+          role,
+          storeId: role === 'owner' ? undefined : storeId,
+        });
+        if (res.emailSent) {
+          setNotice(
+            `Invite emailed to ${email}. ${name} sets their own password from the link (works once, expires in 7 days).`,
+          );
+        } else {
+          setNotice(
+            `Invite created for ${name}. Email sending is not connected yet — share this link with them directly (works once, expires in 7 days):`,
+          );
+          setInviteLink(res.inviteLink);
+        }
+      } else {
+        await createUser({
+          name,
+          email,
+          password,
+          role,
+          storeId: role === 'owner' ? undefined : storeId,
+        });
+        setNotice(
+          `${name} can now sign in as ${role === 'owner' ? 'an owner' : role === 'manager' ? 'a manager' : 'an employee'}. Share the password with them directly.`,
+        );
+      }
       setName('');
       setEmail('');
       setPassword('');
@@ -67,6 +91,26 @@ export default function Users() {
       setError(err instanceof Error ? err.message : 'Could not add user');
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function resend(user: ManagedUser) {
+    setError('');
+    setNotice('');
+    setInviteLink('');
+    try {
+      const res = await resendInvite(user.id);
+      if (res.emailSent) {
+        setNotice(`Fresh invite emailed to ${user.email}. The old link no longer works.`);
+      } else {
+        setNotice(
+          `Fresh invite link for ${user.name} — share it directly. The old link no longer works:`,
+        );
+        setInviteLink(res.inviteLink);
+      }
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not resend invite');
     }
   }
 
@@ -118,6 +162,17 @@ export default function Users() {
         </p>
         {error && <p className="error">{error}</p>}
         {notice && <p className="notice">{notice}</p>}
+        {inviteLink && (
+          <p className="notice" style={{ wordBreak: 'break-all' }}>
+            {inviteLink}{' '}
+            <button
+              className="secondary"
+              onClick={() => navigator.clipboard?.writeText(inviteLink)}
+            >
+              Copy link
+            </button>
+          </p>
+        )}
         <table>
           <thead>
             <tr>
@@ -139,22 +194,28 @@ export default function Users() {
                   <span className="badge">{u.role}</span>
                 </td>
                 <td>{u.role === 'owner' ? 'All stores' : (u.storeName ?? '—')}</td>
-                <td>{u.active ? 'Active' : 'Turned off'}</td>
+                <td>{u.active ? 'Active' : u.pendingInvite ? 'Invite pending' : 'Turned off'}</td>
                 <td>
                   {u.lastLoginAt
                     ? new Date(u.lastLoginAt).toLocaleString()
                     : 'Never'}
                 </td>
                 <td style={{ whiteSpace: 'nowrap' }}>
-                  <button
-                    className="secondary"
-                    onClick={() => {
-                      setResetting(u);
-                      setResetPassword('');
-                    }}
-                  >
-                    Reset password
-                  </button>{' '}
+                  {u.pendingInvite && !u.active ? (
+                    <button className="secondary" onClick={() => resend(u)}>
+                      Resend invite
+                    </button>
+                  ) : (
+                    <button
+                      className="secondary"
+                      onClick={() => {
+                        setResetting(u);
+                        setResetPassword('');
+                      }}
+                    >
+                      Reset password
+                    </button>
+                  )}{' '}
                   <button className="secondary" onClick={() => toggleActive(u)}>
                     {u.active ? 'Turn off' : 'Turn on'}
                   </button>
@@ -170,7 +231,8 @@ export default function Users() {
           <h2 style={{ marginTop: 0 }}>Reset password for {resetting.name}</h2>
           <p className="muted">
             Sets a new password and signs them out everywhere. Share it
-            with them directly — there is no email reset yet.
+            with them directly. (They can also use "Forgot password?" on
+            the sign-in screen once email sending is connected.)
           </p>
           <form onSubmit={submitReset}>
             <div className="field">
@@ -200,6 +262,26 @@ export default function Users() {
 
       <div className="card">
         <h2 style={{ marginTop: 0 }}>Add a person</h2>
+        <p className="muted">
+          <label>
+            <input
+              type="radio"
+              name="add-mode"
+              checked={inviteMode}
+              onChange={() => setInviteMode(true)}
+            />{' '}
+            Invite by email — they set their own password
+          </label>{' '}
+          <label>
+            <input
+              type="radio"
+              name="add-mode"
+              checked={!inviteMode}
+              onChange={() => setInviteMode(false)}
+            />{' '}
+            Set a password myself
+          </label>
+        </p>
         <form onSubmit={addUser}>
           <div className="grid two">
             <div className="field">
@@ -221,17 +303,19 @@ export default function Users() {
                 required
               />
             </div>
-            <div className="field">
-              <label htmlFor="user-password">Password (at least 8 characters)</label>
-              <input
-                id="user-password"
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                minLength={8}
-                required
-              />
-            </div>
+            {!inviteMode && (
+              <div className="field">
+                <label htmlFor="user-password">Password (at least 8 characters)</label>
+                <input
+                  id="user-password"
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  minLength={8}
+                  required
+                />
+              </div>
+            )}
             <div className="field">
               <label htmlFor="user-role">Role</label>
               <select
@@ -264,7 +348,7 @@ export default function Users() {
             )}
           </div>
           <button className="primary" type="submit" disabled={busy}>
-            {busy ? 'Adding…' : 'Add person'}
+            {busy ? 'Adding…' : inviteMode ? 'Send invite' : 'Add person'}
           </button>
         </form>
       </div>

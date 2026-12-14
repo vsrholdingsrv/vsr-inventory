@@ -83,6 +83,14 @@ let userSeq = 0;
 function fakeDb() {
   const users: FakeUser[] = [];
   const sessions: FakeSession[] = [];
+  const authTokens: {
+    id: string;
+    user_id: string;
+    purpose: string;
+    token_hash: string;
+    expires_at: Date;
+    used_at: Date | null;
+  }[] = [];
   const audit: Record<string, unknown>[] = [];
   const query = async (sql: string, params: unknown[] = []) => {
     const s = sql.replace(/\s+/g, ' ');
@@ -104,7 +112,7 @@ function fakeDb() {
         password_hash: params[2] as string,
         role: isSetup ? 'owner' : (params[3] as FakeUser['role']),
         store_id: isSetup ? null : ((params[4] as string | null) ?? null),
-        active: true,
+        active: !s.includes('FALSE'),
         created_at: new Date().toISOString(),
         last_login_at: null,
       };
@@ -166,6 +174,13 @@ function fakeDb() {
         rows: users.map((u) => ({
           ...u,
           store_name: u.store_id === STORE_A ? 'Home Store' : null,
+          pending_invite: authTokens.some(
+            (t) =>
+              t.user_id === u.id &&
+              t.purpose === 'invite' &&
+              !t.used_at &&
+              t.expires_at > new Date(),
+          ),
         })),
       };
     }
@@ -211,6 +226,61 @@ function fakeDb() {
         })),
       };
     }
+    if (s.includes('active = TRUE')) {
+      const user = users.find((u) => u.id === params[0]);
+      if (!user) return { rows: [] };
+      user.password_hash = params[1] as string;
+      user.active = true;
+      user.last_login_at = new Date().toISOString();
+      return { rows: [user] };
+    }
+    if (s.includes('UPDATE auth_tokens SET used_at = now() WHERE user_id')) {
+      for (const t of authTokens) {
+        if (t.user_id === params[0] && t.purpose === params[1] && !t.used_at) {
+          t.used_at = new Date();
+        }
+      }
+      return { rows: [] };
+    }
+    if (s.includes('INSERT INTO auth_tokens')) {
+      authTokens.push({
+        id: `token-${authTokens.length + 1}`,
+        user_id: params[0] as string,
+        purpose: params[1] as string,
+        token_hash: params[2] as string,
+        expires_at: params[3] as Date,
+        used_at: null,
+      });
+      return { rows: [] };
+    }
+    if (s.includes('FROM auth_tokens t')) {
+      const t = authTokens.find(
+        (x) => x.token_hash === params[0] && x.purpose === params[1],
+      );
+      if (!t) return { rows: [] };
+      const user = users.find((u) => u.id === t.user_id);
+      if (!user) return { rows: [] };
+      return {
+        rows: [
+          {
+            id: t.id,
+            user_id: t.user_id,
+            expires_at: t.expires_at,
+            used_at: t.used_at,
+            email: user.email,
+            name: user.name,
+            role: user.role,
+            store_id: user.store_id,
+            active: user.active,
+          },
+        ],
+      };
+    }
+    if (s.includes('UPDATE auth_tokens SET used_at = now() WHERE id')) {
+      const t = authTokens.find((x) => x.id === params[0]);
+      if (t) t.used_at = new Date();
+      return { rows: [] };
+    }
     if (s.includes('UPDATE users SET password_hash')) {
       const user = users.find((u) => u.id === params[0]);
       if (user) user.password_hash = params[1] as string;
@@ -232,7 +302,7 @@ function fakeDb() {
     throw new Error(`fake db: unhandled SQL: ${s}`);
   };
   const pool = { query, connect: async () => { throw new Error('no client'); } } as unknown as Pool;
-  return { pool, users, sessions, audit };
+  return { pool, users, sessions, audit, authTokens };
 }
 
 /* ------------------------------------------------------------------ flow */
@@ -552,5 +622,222 @@ describe('login + roles flow', () => {
     expect((await call('/api/thing', { token })).status).toBe(200);
     await call('/api/auth/logout', { method: 'POST', token });
     expect((await call('/api/thing', { token })).status).toBe(401);
+  });
+});
+
+/* ------------------------------------------- recovery + invites (v0.6.0) */
+
+describe('password recovery + invites', () => {
+  let server: ReturnType<Express['listen']>;
+  let base: string;
+  let ownerToken = '';
+  const db = fakeDb();
+
+  const call = async (
+    path: string,
+    init: { method?: string; token?: string; body?: unknown } = {},
+  ) => {
+    const res = await fetch(`${base}${path}`, {
+      method: init.method ?? 'GET',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(init.token ? { Authorization: `Bearer ${init.token}` } : {}),
+      },
+      body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+    });
+    return { status: res.status, json: (await res.json()) as Record<string, unknown> };
+  };
+
+  beforeAll(async () => {
+    const app = express();
+    app.use(express.json());
+    app.use('/api/auth', authRouter(db.pool));
+    await new Promise<void>((resolve) => {
+      server = app.listen(0, () => resolve());
+    });
+    const addr = server.address() as { port: number };
+    base = `http://127.0.0.1:${addr.port}`;
+    const setup = await call('/api/auth/setup', {
+      method: 'POST',
+      body: { name: 'Owner', email: 'owner2@example.com', password: 'owner-pass-9' },
+    });
+    ownerToken = setup.json.token as string;
+  });
+
+  afterAll(() => server.close());
+
+  it('invite creates a pending account; accept sets password and signs in', async () => {
+    const invite = await call('/api/auth/users/invite', {
+      method: 'POST',
+      token: ownerToken,
+      body: {
+        name: 'Cashier',
+        email: 'cashier@example.com',
+        role: 'employee',
+        storeId: STORE_A,
+      },
+    });
+    expect(invite.status).toBe(201);
+    expect(invite.json.emailSent).toBe(false); // no provider in tests
+    const link = invite.json.inviteLink as string;
+    expect(link).toContain('?invite=');
+    const token = link.split('?invite=')[1];
+
+    // Cannot sign in before accepting.
+    const early = await call('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'cashier@example.com', password: 'whatever-123' },
+    });
+    expect(early.status).toBe(401);
+
+    const info = await call('/api/auth/token-info', {
+      method: 'POST',
+      body: { token },
+    });
+    expect(info.json).toMatchObject({
+      valid: true,
+      purpose: 'invite',
+      email: 'cashier@example.com',
+    });
+
+    const accept = await call('/api/auth/accept-invite', {
+      method: 'POST',
+      body: { token, password: 'cashier-pass-1' },
+    });
+    expect(accept.status).toBe(200);
+    expect(accept.json.token).toBeTruthy();
+
+    // Link is single-use.
+    const again = await call('/api/auth/accept-invite', {
+      method: 'POST',
+      body: { token, password: 'cashier-pass-2' },
+    });
+    expect(again.status).toBe(400);
+
+    const login = await call('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'cashier@example.com', password: 'cashier-pass-1' },
+    });
+    expect(login.status).toBe(200);
+  });
+
+  it('resend kills the old invite link; employees cannot invite', async () => {
+    const invite = await call('/api/auth/users/invite', {
+      method: 'POST',
+      token: ownerToken,
+      body: {
+        name: 'Stocker',
+        email: 'stocker@example.com',
+        role: 'employee',
+        storeId: STORE_A,
+      },
+    });
+    const oldToken = (invite.json.inviteLink as string).split('?invite=')[1];
+    const resend = await call(`/api/auth/users/${invite.json.id}/resend-invite`, {
+      method: 'POST',
+      token: ownerToken,
+      body: {},
+    });
+    expect(resend.status).toBe(200);
+    const oldInfo = await call('/api/auth/token-info', {
+      method: 'POST',
+      body: { token: oldToken },
+    });
+    expect(oldInfo.json.valid).toBe(false);
+
+    const cashier = await call('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'cashier@example.com', password: 'cashier-pass-1' },
+    });
+    const denied = await call('/api/auth/users/invite', {
+      method: 'POST',
+      token: cashier.json.token as string,
+      body: {
+        name: 'Nope',
+        email: 'nope@example.com',
+        role: 'employee',
+        storeId: STORE_A,
+      },
+    });
+    expect(denied.status).toBe(403);
+  });
+
+  it('forgot answers the same for known and unknown emails', async () => {
+    const known = await call('/api/auth/forgot', {
+      method: 'POST',
+      body: { email: 'cashier@example.com' },
+    });
+    const unknown = await call('/api/auth/forgot', {
+      method: 'POST',
+      body: { email: 'ghost@example.com' },
+    });
+    expect(known.status).toBe(200);
+    expect(unknown.status).toBe(200);
+    expect(known.json.message).toBe(unknown.json.message);
+    // Only the real account got a token.
+    expect(
+      db.authTokens.filter((t) => t.purpose === 'reset').length,
+    ).toBe(1);
+  });
+
+  it('reset link sets a new password once and signs out everywhere', async () => {
+    const cashier = db.users.find((u) => u.email === 'cashier@example.com')!;
+    // Shape of the token the forgot call issued: hash only, ~1h expiry.
+    const issued = db.authTokens.find(
+      (t) => t.purpose === 'reset' && t.user_id === cashier.id,
+    )!;
+    expect(issued.token_hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(issued.expires_at.getTime()).toBeGreaterThan(Date.now());
+    expect(issued.expires_at.getTime()).toBeLessThan(Date.now() + 61 * 60 * 1000);
+
+    // Seed a reset token with a known raw value (as the email would carry).
+    const raw = newSessionToken();
+    db.authTokens.push({
+      id: 'token-seeded-reset',
+      user_id: cashier.id,
+      purpose: 'reset',
+      token_hash: hashToken(raw),
+      expires_at: new Date(Date.now() + 30 * 60 * 1000),
+      used_at: null,
+    });
+
+    const before = await call('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'cashier@example.com', password: 'cashier-pass-1' },
+    });
+    expect(before.status).toBe(200);
+
+    const reset = await call('/api/auth/reset', {
+      method: 'POST',
+      body: { token: raw, password: 'cashier-new-pass' },
+    });
+    expect(reset.status).toBe(200);
+
+    // Old session dead, old password dead, new password works.
+    const me = await call('/api/auth/me', { token: before.json.token as string });
+    expect(me.status).toBe(401);
+    const oldLogin = await call('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'cashier@example.com', password: 'cashier-pass-1' },
+    });
+    expect(oldLogin.status).toBe(401);
+    const newLogin = await call('/api/auth/login', {
+      method: 'POST',
+      body: { email: 'cashier@example.com', password: 'cashier-new-pass' },
+    });
+    expect(newLogin.status).toBe(200);
+
+    // Single-use.
+    const reuse = await call('/api/auth/reset', {
+      method: 'POST',
+      body: { token: raw, password: 'cashier-third-pass' },
+    });
+    expect(reuse.status).toBe(400);
+
+    const bad = await call('/api/auth/reset', {
+      method: 'POST',
+      body: { token: 'not-a-real-token-value', password: 'new-pass-123' },
+    });
+    expect(bad.status).toBe(400);
   });
 });
