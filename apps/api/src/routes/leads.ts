@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { Pool } from 'pg';
 import { z } from 'zod';
 import { requireAuth, requirePlatformAdmin } from '../auth';
+import { sendMail } from '../mailer';
 
 /**
  * leads.ts — website contact form (v0.8.1).
@@ -69,6 +70,22 @@ export function leadsRouter(pool: Pool): Router {
         [name, store || null, email || null, phone || null, message],
       );
       record(ip);
+      // Notify the owner; never fail the visitor's submission if mail
+      // is not configured yet (Resend pending) or the provider refuses.
+      void sendMail({
+        to: process.env.LEADS_NOTIFY_EMAIL ?? 'vsrholdingsrv@gmail.com',
+        subject: `New VSR Inventory website enquiry — ${name}`,
+        text: [
+          `Name: ${name}`,
+          `Store: ${store || '(not given)'}`,
+          `Email: ${email || '(not given)'}`,
+          `Phone: ${phone || '(not given)'}`,
+          '',
+          message,
+          '',
+          'Reply to the sender directly; all enquiries are in the app Leads tab.',
+        ].join('\n'),
+      });
       res.status(201).json({ ok: true });
     } catch (err) {
       next(err);
