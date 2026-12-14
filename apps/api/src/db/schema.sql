@@ -602,3 +602,17 @@ BEGIN
 END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_lottery_games_company_number
   ON lottery_games (company_id, game_number);
+
+-- --------------------------------------------- website leads (v0.8.1)
+-- Contact-form submissions from the public website. Stored, never
+-- emailed from the page; the owner reads them in the app.
+CREATE TABLE IF NOT EXISTS leads (
+  id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name       TEXT NOT NULL,
+  store      TEXT,
+  email      TEXT,
+  phone      TEXT,
+  message    TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_leads_created_at ON leads (created_at DESC);

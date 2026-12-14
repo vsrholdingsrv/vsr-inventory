@@ -5,6 +5,7 @@ import { pool, requireDatabaseUrl } from './db';
 import { migrateDatabase } from './db/migrate';
 import { seedIfEmpty } from './seed';
 import { productsRouter } from './routes/products';
+import { leadsRouter } from './routes/leads';
 import { storesRouter } from './routes/stores';
 import { movementsRouter } from './routes/movements';
 import { commanderRouter } from './routes/commander';
@@ -56,6 +57,7 @@ const managerPaths =
   };
 
 app.use('/api/auth', authRouter(pool));
+app.use('/api/leads', leadsRouter(pool));
 app.use('/api/products', auth, storeScope, managerPaths(['/restock-all']), productsRouter(pool));
 app.use('/api/stores', auth, storeScope, ownerOnlyWrites, storesRouter(pool));
 app.use('/api/movements', auth, storeScope, movementsRouter(pool));

@@ -17,6 +17,7 @@ import DailyClose from './components/DailyClose';
 import Billing from './components/Billing';
 import Login from './components/Login';
 import Users from './components/Users';
+import Leads from './components/Leads';
 import Audit from './components/Audit';
 import Reports from './components/Reports';
 import Imports from './components/Imports';
@@ -48,6 +49,7 @@ const TABS = [
   'Billing',
   'Users',
   'Audit',
+  'Leads',
 ] as const;
 
 type Tab = (typeof TABS)[number];
@@ -58,6 +60,7 @@ const OWNER_ONLY_TABS: ReadonlySet<Tab> = new Set([
   'Billing',
   'Users',
   'Audit',
+  'Leads',
 ]);
 
 /** Manager-or-owner tabs: price-book pull/push. Employees never see them. */
@@ -91,6 +94,7 @@ export default function App() {
   }
 
   const visibleTabs = TABS.filter((t) => {
+    if (t === 'Leads') return Boolean(user.isPlatformAdmin);
     if (user.role === 'owner') return true;
     if (OWNER_ONLY_TABS.has(t)) return false;
     if (MANAGER_TABS.has(t)) return user.role === 'manager';
@@ -154,6 +158,7 @@ export default function App() {
         {activeTab === 'Imports' && <Imports user={user} />}
         {activeTab === 'Billing' && <Billing />}
         {activeTab === 'Users' && <Users user={user} />}
+        {activeTab === 'Leads' && <Leads />}
         {activeTab === 'Audit' && <Audit />}
       </main>
     </div>

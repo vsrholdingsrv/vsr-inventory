@@ -1519,3 +1519,20 @@ export async function listSalesImports(storeId?: string): Promise<SalesImport[]>
   const q = storeId ? `?storeId=${encodeURIComponent(storeId)}` : '';
   return request<SalesImport[]>(`/api/imports/sales${q}`);
 }
+
+
+/* Website leads (platform admin, v0.8.1). */
+
+export interface Lead {
+  id: string;
+  name: string;
+  store: string | null;
+  email: string | null;
+  phone: string | null;
+  message: string;
+  created_at: string;
+}
+
+export async function listLeads(): Promise<Lead[]> {
+  return request<Lead[]>('/api/leads');
+}
