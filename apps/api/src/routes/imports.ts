@@ -379,16 +379,21 @@ export function importsRouter(pool: Pool): Router {
   router.get('/sales', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const storeId = typeof req.query.storeId === 'string' ? req.query.storeId : null;
+    // Tenancy: history never crosses companies, store named or not.
+    // Non-owners only ever see their own store's imports.
+    const ownStore = req.user && req.user.role !== 'owner' ? req.user.storeId : null;
+    const effectiveStore = ownStore ?? storeId;
       const { rows } = await pool.query(
         `SELECT i.id, i.store_id, s.name AS store_name, i.filename, i.status,
                 i.row_count, i.posted_count, i.blocked_count, i.total_units,
                 i.total_cents, i.revenue_estimated, i.created_at
            FROM sales_imports i
            JOIN stores s ON s.id = i.store_id
-          ${storeId ? 'WHERE i.store_id = $1::uuid' : ''}
+         WHERE s.company_id = $1::uuid
+         ${effectiveStore ? 'AND i.store_id = $2::uuid' : ''}
           ORDER BY i.created_at DESC
           LIMIT 50`,
-        storeId ? [storeId] : [],
+      effectiveStore ? [req.user?.companyId, effectiveStore] : [req.user?.companyId],
       );
       res.json(
         rows.map((r) => ({

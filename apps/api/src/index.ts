@@ -33,11 +33,36 @@ import {
 export function createApp(pool: Pool) {
 const app = express();
 
-app.use(cors());
+const allowedOrigins = new Set([
+  'https://vsr-inventory-1.onrender.com',
+  'https://vsrholdingsrv.github.io',
+  ...(process.env.CORS_ORIGINS?.split(',').map((o) => o.trim()).filter(Boolean) ?? []),
+]);
+app.use(
+  cors({
+    origin(origin, callback) {
+      if (!origin || allowedOrigins.has(origin) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) {
+        callback(null, true);
+      } else {
+        callback(new Error('Origin not allowed'));
+      }
+    },
+  }),
+);
 app.use(express.json({ limit: '10mb' }));
 
 app.get('/health', (_req: Request, res: Response) => {
   res.json({ status: 'ok', service: 'vsr-inventory-api', version: '0.8.5', commanderMode: 'simulated' });
+
+// Readiness: proves the database answers, unlike /health.
+app.get('/health/ready', async (_req: Request, res: Response) => {
+  try {
+    await pool.query('SELECT 1');
+    res.json({ status: 'ready', database: 'ok' });
+  } catch {
+    res.status(503).json({ status: 'not_ready', database: 'unavailable' });
+  }
+});
 });
 
 // Login + roles (v0.3.0): /api/auth carries its own gates (status,
