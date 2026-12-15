@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { getProductByBarcode, postSale, quotePrices, type Product } from '../api';
+import { getProducts, postSale, quotePrices, type Product } from '../api';
 
 interface Line {
   product: Product;
@@ -13,6 +13,13 @@ export default function PosTerminal() {
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [quote, setQuote] = useState<{ totalCents: number; discountCents: number; names: string[] } | null>(null);
+  const [catalog, setCatalog] = useState<Product[]>([]);
+
+  // Load the store's products once so cashiers can ring by name,
+  // not only by barcode.
+  useEffect(() => {
+    getProducts().then(setCatalog).catch(() => undefined);
+  }, []);
 
   const total = lines.reduce((s, l) => s + l.qty * l.product.price, 0);
 
@@ -54,7 +61,32 @@ export default function PosTerminal() {
     setMessage(null);
     setBusy(true);
     try {
-      const p = await getProductByBarcode(code);
+      let products = catalog;
+      if (products.length === 0) {
+        products = await getProducts();
+        setCatalog(products);
+      }
+      const lower = code.toLowerCase();
+      const p =
+        products.find((x) => x.barcode === code) ??
+        products.find((x) => x.name.toLowerCase() === lower) ??
+        (() => {
+          const partial = products.filter((x) =>
+            x.name.toLowerCase().includes(lower),
+          );
+          return partial.length === 1 ? partial[0] : undefined;
+        })();
+      if (!p) {
+        const partial = products
+          .filter((x) => x.name.toLowerCase().includes(lower))
+          .slice(0, 5)
+          .map((x) => x.name);
+        throw new Error(
+          partial.length > 1
+            ? `More than one match — pick one: ${partial.join(', ')}`
+            : `No product matching "${code}". Type part of the name or scan the barcode.`,
+        );
+      }
       const existing = lines.find((l) => l.product.barcode === p.barcode);
       if ((existing?.qty ?? 0) + 1 > p.onHand) {
         setError(`Only ${p.onHand} on hand for ${p.name} — cannot ring more.`);
@@ -121,10 +153,17 @@ export default function PosTerminal() {
             onKeyDown={(e) => {
               if (e.key === 'Enter') void ring();
             }}
-            placeholder="Scan or type a barcode, then Enter"
-            inputMode="numeric"
+            placeholder="Scan barcode or type product name, then Enter"
+            list="pos-products"
             autoFocus
           />
+          <datalist id="pos-products">
+            {catalog.map((p) => (
+              <option key={p.barcode} value={p.name}>
+                {p.barcode} · ${p.price.toFixed(2)} · {p.onHand} on hand
+              </option>
+            ))}
+          </datalist>
           <button className="primary" onClick={() => void ring()} disabled={busy}>
             Add
           </button>
