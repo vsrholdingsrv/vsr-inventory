@@ -120,6 +120,7 @@ export function movementsRouter(pool: Pool): Router {
         if (Number(refs[0]?.products ?? 0) === 0) {
           throw Object.assign(new Error('Product not found'), { status: 404 });
         }
+        await client.query('SELECT id FROM products WHERE id=$1::uuid FOR UPDATE',[body.productId]);
         const onHand = await getOnHand(client, body.storeId, body.productId);
         const newOnHand = validateMovement(movement, onHand); // throws InsufficientStockError
         const { rows } = await client.query(
@@ -135,7 +136,7 @@ export function movementsRouter(pool: Pool): Router {
           ],
         );
         return { movement: rows[0], onHand: newOnHand };
-      });
+      }, pool);
 
       res.status(201).json(result);
     } catch (err) {
@@ -183,14 +184,15 @@ export function movementsRouter(pool: Pool): Router {
         if (Number(refs[0]?.products ?? 0) === 0) {
           throw Object.assign(new Error('Product not found'), { status: 404 });
         }
+        await client.query('SELECT id FROM products WHERE id=$1::uuid FOR UPDATE',[body.productId]);
         const onHand = await getOnHand(client, body.storeId, body.productId);
-        const expectedQty = body.expectedQty ?? onHand;
+        const expectedQty = onHand;
         const count = recordCount({ expectedQty, countedQty: body.countedQty });
 
         const { rows: countRows } = await client.query(
           `INSERT INTO cycle_counts (store_id, product_id, expected_qty, counted_qty, counted_by)
            VALUES ($1, $2, $3, $4, $5) RETURNING *`,
-          [body.storeId, body.productId, expectedQty, body.countedQty, body.countedBy ?? null],
+          [body.storeId, body.productId, expectedQty, body.countedQty, req.user?.email ?? null],
         );
 
         let movementRow = null;
@@ -217,7 +219,7 @@ export function movementsRouter(pool: Pool): Router {
           movement: movementRow,
           onHand: onHand + count.qtyDelta,
         };
-      });
+      }, pool);
       res.status(201).json(result);
     } catch (err) {
       if (err instanceof z.ZodError) {

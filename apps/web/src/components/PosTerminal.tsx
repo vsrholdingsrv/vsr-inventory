@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { getProducts, postSale, quotePrices, type Product } from '../api';
+import { getProducts, postBasket, quotePrices, type Product } from '../api';
 
 interface Line {
   product: Product;
@@ -7,6 +7,7 @@ interface Line {
 }
 
 export default function PosTerminal() {
+  const [transactionId,setTransactionId]=useState(()=>crypto.randomUUID());
   const [barcode, setBarcode] = useState('');
   const [lines, setLines] = useState<Line[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -113,23 +114,11 @@ export default function PosTerminal() {
     setBusy(true);
     setError(null);
     try {
-      let grandTotal = 0;
-      const note =
-        quote && quote.discountCents > 0
-          ? `Sale — POS Terminal — deals (${quote.names.join(', ')}) saved $${(quote.discountCents / 100).toFixed(2)}`
-          : undefined;
-      for (const line of lines) {
-        const res = await postSale({ barcode: line.product.barcode, qty: line.qty, note });
-        grandTotal += res.transactionTotal;
-      }
-      const charged = quote ? quote.totalCents / 100 : grandTotal;
-      setMessage(
-        `Sale complete — ${lines.length} line(s), total $${charged.toFixed(2)}` +
-          (quote && quote.discountCents > 0
-            ? ` (deals saved $${(quote.discountCents / 100).toFixed(2)}).`
-            : '.'),
-      );
+      const result=await postBasket(lines.map(l=>({productId:l.product.id,qty:l.qty})),transactionId);
+      setMessage('Simulated sale complete — total $'+(result.totalCents/100).toFixed(2)+', savings $'+(result.discountCents/100).toFixed(2)+'.');
       setLines([]);
+      setTransactionId(crypto.randomUUID());
+      getProducts().then(setCatalog).catch(()=>setCatalog([]));
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Sale failed. Some lines may already be posted — check the Ledger.');
     } finally {
@@ -140,7 +129,7 @@ export default function PosTerminal() {
   return (
     <div>
       <div className="notice">
-        POS Terminal — sales post to the ledger as they are rung. In the prototype the
+        POS Terminal — the complete basket posts only after checkout. In the prototype the
         Commander feed is simulated; this terminal posts sales through the VSR API.
       </div>
 
@@ -201,7 +190,7 @@ export default function PosTerminal() {
                       onChange={(e) => {
                         const n = Number(e.target.value);
                         const capped = Number.isFinite(n)
-                          ? Math.max(1, Math.min(n, l.product.onHand))
+                          ? Math.max(1, Math.min(Math.floor(n), l.product.onHand))
                           : 1;
                         setLines((prev) =>
                           prev.map((x) =>
@@ -239,7 +228,7 @@ export default function PosTerminal() {
           <button className="primary" onClick={() => void completeSale()} disabled={busy || lines.length === 0}>
             Complete sale
           </button>
-          <button className="secondary" onClick={() => setLines([])} disabled={lines.length === 0}>
+          <button className="secondary" onClick={() => {setLines([]);setTransactionId(crypto.randomUUID());}} disabled={busy || lines.length === 0}>
             Void
           </button>
         </div>

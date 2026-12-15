@@ -616,3 +616,21 @@ CREATE TABLE IF NOT EXISTS leads (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_leads_created_at ON leads (created_at DESC);
+
+ALTER TABLE pos_transactions ADD COLUMN IF NOT EXISTS request_hash TEXT;
+-- Serialize ledger writers so concurrent checkouts/imports cannot oversell.
+CREATE OR REPLACE FUNCTION guard_stock() RETURNS trigger AS $$
+DECLARE stock BIGINT; product_company UUID; store_company UUID;
+BEGIN
+ SELECT company_id INTO product_company FROM products WHERE id=NEW.product_id FOR UPDATE;
+ SELECT company_id INTO store_company FROM stores WHERE id=NEW.store_id;
+ IF product_company IS DISTINCT FROM store_company THEN
+  RAISE EXCEPTION 'Product does not belong to store company' USING ERRCODE='23514';
+ END IF;
+ IF NEW.cost_cents IS NULL THEN SELECT cost_cents INTO NEW.cost_cents FROM products WHERE id=NEW.product_id; END IF;
+ SELECT COALESCE(SUM(qty_delta),0) INTO stock FROM movements WHERE product_id=NEW.product_id AND store_id=NEW.store_id;
+ IF NEW.qty_delta<0 AND stock+NEW.qty_delta<0 THEN RAISE EXCEPTION 'Insufficient stock' USING ERRCODE='23514'; END IF;
+ RETURN NEW;
+END; $$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS trg_stock_guard ON movements;
+CREATE TRIGGER trg_stock_guard BEFORE INSERT ON movements FOR EACH ROW EXECUTE FUNCTION guard_stock();

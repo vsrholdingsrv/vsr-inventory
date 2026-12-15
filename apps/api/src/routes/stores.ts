@@ -32,7 +32,7 @@ export function storesRouter(pool: Pool): Router {
       // product_stores); NULL when the store carries nothing yet.
       // An employee only ever sees their own store (v0.3.0 roles).
       const employeeStoreId =
-        req.user?.role === 'employee' ? req.user.storeId : null;
+        req.user && req.user.role !== 'owner' ? req.user.storeId : null;
       const { rows } = await pool.query(
         `SELECT s.id, s.code, s.name, s.city, s.state, s.address, s.is_home,
                 s.register_id, s.created_at,
@@ -57,7 +57,7 @@ export function storesRouter(pool: Pool): Router {
         res.status(404).json({ error: 'Store not found' });
         return;
       }
-      if (req.user?.role === 'employee' && req.user.storeId !== storeId) {
+      if (req.user && req.user.role !== 'owner' && req.user.storeId !== storeId) {
         res.status(403).json({ error: 'You can only work in your own store' });
         return;
       }

@@ -126,7 +126,7 @@ export function commanderRouter(pool: Pool): Router {
             }),
           ],
         );
-      });
+      }, pool);
 
       res.json({
         added: result.added,
@@ -217,7 +217,7 @@ export function commanderRouter(pool: Pool): Router {
             }),
           ],
         );
-      });
+      }, pool);
       await logAudit(pool, {
         user: req.user,
         action: 'price_book.push',
@@ -407,7 +407,7 @@ export function commanderRouter(pool: Pool): Router {
               discountCents: l.discountCents,
             })),
         };
-      });
+      }, pool);
 
       res.status(result.duplicate ? 200 : 201).json(result);
     } catch (err) {

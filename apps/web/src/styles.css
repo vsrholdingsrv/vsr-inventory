@@ -126,6 +126,9 @@ input, select, textarea { font-size: 16px; } /* stops iOS zoom-on-focus */
   header.app-header h1 { font-size: 1.25rem; }
   header.app-header p { font-size: 0.85rem; }
   .user-chip { width: 100%; justify-content: space-between; }
+  .user-chip { flex-wrap: wrap; gap: 8px; }
+  .user-chip label { flex: 1 1 180px; }
+  .user-chip label select { width: 100%; }
 
   /* Tabs become one swipeable strip instead of five wrapped rows. */
   nav.tabs {

@@ -101,7 +101,7 @@ export function reportsRouter(pool: Pool): Router {
                       COALESCE(SUM(-m.qty_delta * COALESCE(m.cost_cents, p.cost_cents)), 0)::INTEGER AS value_cents
                  FROM movements m
                  JOIN products p ON p.id = m.product_id
-                WHERE m.type IN ('shrinkage', 'waste', 'damage', 'expired')
+                WHERE m.type IN ('shrinkage', 'waste', 'damage', 'expired', 'count-correction') AND m.qty_delta < 0
                   AND ${rangeM} ${storeClauseM}
                 GROUP BY m.type`,
               params,
@@ -140,7 +140,7 @@ export function reportsRouter(pool: Pool): Router {
         const revenueCents = revenue.rows[0].revenue_cents as number;
         const cogsCents = sales.rows[0].cogs_cents as number;
         const grossProfitCents = revenueCents - cogsCents;
-        const lossByType = ['shrinkage', 'waste', 'damage', 'expired'].map(
+        const lossByType = ['shrinkage', 'waste', 'damage', 'expired', 'count-correction'].map(
           (type) => {
             const row = losses.rows.find((r) => r.type === type);
             return {
