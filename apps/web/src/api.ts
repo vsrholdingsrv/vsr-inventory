@@ -328,8 +328,25 @@ async function resolveProduct(
 ): Promise<{ product: Product; storeId: string }> {
   const sid = await defaultStoreId(storeId);
   const products = await getProducts(sid);
-  const product = products.find((p) => p.barcode === barcode);
-  if (!product) throw new Error(`No product with barcode ${barcode} in the catalog.`);
+  const q = barcode.trim().toLowerCase();
+  const product =
+    products.find((p) => p.barcode === barcode.trim()) ??
+    products.find((p) => p.name.toLowerCase() === q) ??
+    (() => {
+      const partial = products.filter((p) => p.name.toLowerCase().includes(q));
+      return partial.length === 1 ? partial[0] : undefined;
+    })();
+  if (!product) {
+    const partial = products
+      .filter((p) => p.name.toLowerCase().includes(q))
+      .slice(0, 5)
+      .map((p) => p.name);
+    throw new Error(
+      partial.length > 1
+        ? `More than one match — pick one: ${partial.join(', ')}`
+        : `No product matching "${barcode}". Type part of the name or scan the barcode.`,
+    );
+  }
   return { product, storeId: sid };
 }
 

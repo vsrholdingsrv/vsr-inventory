@@ -62,7 +62,7 @@ export default function Receive() {
             onKeyDown={(e) => {
               if (e.key === 'Enter') void lookup();
             }}
-            placeholder="Scan or type a barcode"
+            placeholder="Scan barcode or type product name"
             inputMode="numeric"
           />
           <button className="secondary" onClick={() => void lookup()} disabled={busy}>
