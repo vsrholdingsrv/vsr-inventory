@@ -216,9 +216,15 @@ export function scopeEmployeeToStore(pool: Pool): RequestHandler {
         (req.body && typeof req.body.storeId === 'string' && req.body.storeId) ||
         null;
       if (!named) {
+        if(user.role !== 'owner') {
+          if(!user.storeId){res.status(403).json({error:'No store assigned'});return;}
+          req.query.storeId=user.storeId;
+          if(req.body && typeof req.body==='object')req.body.storeId=user.storeId;
+        }
         next();
         return;
       }
+      if(typeof req.query.storeId==='string' && typeof req.body?.storeId==='string' && req.query.storeId!==req.body.storeId){res.status(400).json({error:'Conflicting store selections'});return;}
       if (user.role === 'owner') {
         // Tenancy: an owner reaches every store in their company —
         // and no store outside it.

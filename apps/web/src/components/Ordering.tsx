@@ -117,7 +117,7 @@ export default function Ordering() {
   async function send(po: PurchaseOrder) {
     try {
       await sendPurchaseOrder(po.id);
-      setMessage('Purchase order sent.');
+      setMessage('Order marked as sent externally. No email was sent by this app.');
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not send the order.');
@@ -153,7 +153,7 @@ export default function Ordering() {
     <div>
       <div className="notice">
         Ordering — suppliers and purchase orders. Draft an order, send it, and when the delivery
-        arrives, receiving it posts every line to the ledger as stock in. A sent order can only be
+        arrives, receiving it posts every line to the ledger as stock in. Send the order to your supplier separately, then mark it sent here. This app does not email orders. A sent order can only be
         received once.
       </div>
       {error && <p className="error">{error}</p>}
@@ -297,7 +297,7 @@ export default function Ordering() {
                   <td>
                     {po.status === 'draft' && (
                       <button className="secondary" onClick={() => void send(po)}>
-                        Send
+                        Mark sent externally
                       </button>
                     )}
                     {po.status === 'sent' && (

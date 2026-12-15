@@ -33,9 +33,9 @@ export default function CycleCount() {
     setError(null);
     try {
       const m = await postCycleCount({ barcode: product.barcode, countedQty: counted });
-      const variance = counted - product.onHand;
+      const variance = m.delta;
       setMessage(
-        `Count posted for ${product.name}: counted ${counted}, system had ${product.onHand} ` +
+        `Count posted for ${product.name}: counted ${counted}, system had ${counted-m.delta} ` +
           `(variance ${variance > 0 ? `+${variance}` : variance}). Ledger delta ${m.delta}.`,
       );
       const p = await getProductByBarcode(product.barcode);
@@ -64,7 +64,8 @@ export default function CycleCount() {
               if (e.key === 'Enter') void lookup();
             }}
             placeholder="Scan barcode or type product name"
-            inputMode="numeric"
+            inputMode="text"
+            aria-label="Product name or barcode"
           />
           <button className="secondary" onClick={() => void lookup()} disabled={busy}>
             Look up

@@ -113,6 +113,9 @@ export function orderingRouter(pool: Pool): Router {
     try {
       const body = poSchema.parse(req.body);
       const result = await withTransaction(async (client) => {
+        const refs=await client.query('SELECT id FROM suppliers WHERE id=$1 AND company_id=$2',[body.supplierId,req.user?.companyId]);
+        const products=await client.query('SELECT id FROM products WHERE id=ANY($1::uuid[]) AND company_id=$2',[body.lines.map(l=>l.productId),req.user?.companyId]);
+        if(!refs.rows.length || new Set(body.lines.map(l=>l.productId)).size!==products.rows.length) throw Object.assign(new Error('Supplier or product not found'),{status:404});
         const { rows: pos } = await client.query(
           `INSERT INTO purchase_orders (store_id, supplier_id) VALUES ($1, $2) RETURNING *`,
           [body.storeId, body.supplierId],
@@ -126,7 +129,7 @@ export function orderingRouter(pool: Pool): Router {
           );
         }
         return po;
-      });
+      }, pool);
       res.status(201).json(result);
     } catch (err) {
       if (err instanceof z.ZodError) {
@@ -166,7 +169,7 @@ export function orderingRouter(pool: Pool): Router {
     try {
       const result = await withTransaction(async (client) => {
         const { rows: pos } = await client.query(
-          `SELECT * FROM purchase_orders WHERE id = $1::uuid`,
+          `SELECT * FROM purchase_orders WHERE id = $1::uuid FOR UPDATE`,
           [req.params.id],
         );
         if (pos.length === 0) throw Object.assign(new Error('Purchase order not found'), { status: 404 });
@@ -178,7 +181,7 @@ export function orderingRouter(pool: Pool): Router {
           );
         }
         const { rows: lines } = await client.query(
-          `SELECT * FROM purchase_order_lines WHERE po_id = $1::uuid`,
+          `SELECT * FROM purchase_order_lines WHERE po_id = $1::uuid ORDER BY product_id`,
           [req.params.id],
         );
         const movements = [];
@@ -195,7 +198,7 @@ export function orderingRouter(pool: Pool): Router {
           [req.params.id],
         );
         return { po: { ...po, status: 'received' }, movements, receivedLines: lines.length };
-      });
+      }, pool);
       res.json(result);
     } catch (err) {
       const status = (err as { status?: unknown }).status;

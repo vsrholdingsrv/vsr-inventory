@@ -75,7 +75,7 @@ export default function Reports({ user }: { user: AuthUser }) {
       'Product,Barcode,Units sold,Revenue (est),COGS,Profit (est)',
       ...report.byProduct.map((p) =>
         [
-          `"${p.name.replace(/"/g, '""')}"`,
+          `"${p.name.replace(/^[\s]*[=+@-]/, "'$&").replace(/"/g, '""')}"`,
           p.barcode,
           p.unitsSold,
           (p.revenueEstCents / 100).toFixed(2),

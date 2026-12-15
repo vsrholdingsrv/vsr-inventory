@@ -152,7 +152,7 @@ export function invoicesRouter(pool: Pool): Router {
           );
         }
         return draftShape;
-      });
+      }, pool);
       const { rows: lines } = await pool.query(
         `SELECT id, product_id, name, barcode, qty, unit_cost_cents, status, confirmed
            FROM invoice_lines WHERE invoice_scan_id = $1 ORDER BY created_at`,
@@ -231,7 +231,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
         );
       }
       return draftShape;
-    });
+    }, pool);
     const { rows: lines } = await pool.query(
       `SELECT id, product_id, name, barcode, qty, unit_cost_cents, status, confirmed
          FROM invoice_lines WHERE invoice_scan_id = $1 ORDER BY created_at`,
@@ -449,7 +449,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
           );
         }
         return draftShape;
-      });
+      }, pool);
 
       // Return the persisted draft with real DB line ids, not the temp ones.
       const { rows: lines } = await pool.query(
@@ -565,7 +565,7 @@ router.post('/text', async (req: Request, res: Response, next: NextFunction) => 
         );
       }
       return draftShape;
-    });
+    }, pool);
     const { rows: lines } = await pool.query(
       `SELECT id, product_id, name, barcode, qty, unit_cost_cents, status, confirmed
          FROM invoice_lines WHERE invoice_scan_id = $1 ORDER BY created_at`,
@@ -641,7 +641,7 @@ router.patch('/:id/lines/:lineId', requireRowStore(pool, 'invoice_scans', { para
         return { status: 404 as const, body: { error: 'Invoice line not found or already confirmed' } };
       }
       return { status: 200 as const, body: rows[0] };
-    });
+    }, pool);
     res.status(result.status).json(result.body);
   } catch (err) {
     if (err instanceof z.ZodError) {
@@ -730,7 +730,7 @@ router.patch('/:id/lines/:lineId', requireRowStore(pool, 'invoice_scans', { para
             movements,
           },
         };
-      });
+      }, pool);
 
       res.status(result.status).json(result.body);
     } catch (err) {

@@ -63,7 +63,8 @@ export default function Receive() {
               if (e.key === 'Enter') void lookup();
             }}
             placeholder="Scan barcode or type product name"
-            inputMode="numeric"
+            inputMode="text"
+            aria-label="Product name or barcode"
           />
           <button className="secondary" onClick={() => void lookup()} disabled={busy}>
             Look up

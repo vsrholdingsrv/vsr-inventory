@@ -149,7 +149,7 @@ export function lotteryRouter(pool: Pool): Router {
           ticketsSold: Number(pack.tickets_sold) + body.tickets,
           soldValueCents: (Number(pack.tickets_sold) + body.tickets) * Number(pack.ticket_price_cents),
         };
-      });
+      }, pool);
       res.json(result);
     } catch (err) {
       if (err instanceof z.ZodError) {

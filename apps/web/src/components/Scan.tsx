@@ -12,6 +12,7 @@ const DEMO_BARCODES = [
 ];
 
 export default function Scan() {
+  const [saleId,setSaleId]=useState(()=>crypto.randomUUID());
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const readerRef = useRef<BrowserMultiFormatReader | null>(null);
   const controlsRef = useRef<IScannerControls | null>(null);
@@ -120,8 +121,9 @@ export default function Scan() {
     setBusy(true);
     setError(null);
     try {
-      const res = await postSale({ barcode: product.barcode, qty: sellQty });
+      const res = await postSale({ barcode: product.barcode, qty: sellQty, transactionId:saleId });
       setProduct(res.product);
+      setSaleId(crypto.randomUUID());
       setMessage(`Sold ${sellQty} × ${product.name}. Transaction total $${res.transactionTotal.toFixed(2)}.`);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Sale failed.');

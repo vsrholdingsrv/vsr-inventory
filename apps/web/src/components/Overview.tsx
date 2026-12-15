@@ -3,6 +3,7 @@ import {
   getOverviewTotals,
   getProducts,
   getProfitReport,
+  activeStore,
   restockAllToPar,
   type AuthUser,
   type OverviewTotals,
@@ -50,9 +51,10 @@ export default function Overview({ user }: { user: AuthUser }) {
     if (!seesMoney) return;
     const iso = (d: Date) => d.toISOString().slice(0, 10);
     const to = iso(new Date());
-    getProfitReport({ from: to, to }).then(setToday).catch(() => undefined);
+    getProfitReport({ from: to, to, storeId:activeStore() || undefined }).then(setToday).catch(() => undefined);
     getProfitReport({
       from: iso(new Date(Date.now() - 6 * 24 * 60 * 60 * 1000)),
+      storeId:activeStore() || undefined,
       to,
     })
       .then(setWeek)
@@ -91,7 +93,7 @@ export default function Overview({ user }: { user: AuthUser }) {
         <div className="grid two">
           <div className="card">
             <span className="muted">
-              Today{user.role === 'manager' ? ' — your store' : ' — all stores'}
+              Today — selected store
             </span>
             <p className="stat">${(today.revenueCents / 100).toFixed(2)}</p>
             <span className="muted">

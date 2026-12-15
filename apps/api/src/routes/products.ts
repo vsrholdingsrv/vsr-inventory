@@ -200,7 +200,7 @@ export function productsRouter(pool: Pool): Router {
             [storeId, row.product_id, qty, row.cost_cents],
           );
         }
-      });
+      }, pool);
       const { rows } = await pool.query(
         `SELECT product_id AS id, barcode, name, category, cost_cents,
                 price_cents, margin_pct, par_qty, on_hand

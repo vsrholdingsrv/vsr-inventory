@@ -1,6 +1,8 @@
 import 'dotenv/config';
 import express, { NextFunction, Request, Response } from 'express';
 import cors from 'cors';
+import type { Pool } from 'pg';
+import { checkoutRouter } from './routes/checkout';
 import { pool, requireDatabaseUrl } from './db';
 import { migrateDatabase } from './db/migrate';
 import { seedIfEmpty } from './seed';
@@ -28,13 +30,14 @@ import {
   scopeEmployeeToStore,
 } from './auth';
 
-export const app = express();
+export function createApp(pool: Pool) {
+const app = express();
 
 app.use(cors());
 app.use(express.json({ limit: '10mb' }));
 
 app.get('/health', (_req: Request, res: Response) => {
-  res.json({ status: 'ok', service: 'vsr-inventory-api', commanderMode: 'simulated' });
+  res.json({ status: 'ok', service: 'vsr-inventory-api', version: '0.8.5', commanderMode: 'simulated' });
 });
 
 // Login + roles (v0.3.0): /api/auth carries its own gates (status,
@@ -57,6 +60,7 @@ const managerPaths =
   };
 
 app.use('/api/auth', authRouter(pool));
+app.use('/api/checkout', auth, storeScope, checkoutRouter(pool));
 app.use('/api/leads', leadsRouter(pool));
 app.use('/api/products', auth, storeScope, managerPaths(['/restock-all']), productsRouter(pool));
 app.use('/api/stores', auth, storeScope, ownerOnlyWrites, storesRouter(pool));
@@ -84,6 +88,9 @@ app.use('/api', (_req: Request, res: Response) => {
 // server error", which is how a too-large invoice photo presented in
 // the app (proven live 2026-11-30).
 app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+  const status=(err as {status?:number}).status;
+  if(status && status>=400 && status<500){res.status(status).json({error:err.message});return;}
+  if((err as {code?:string}).code==='23514') {res.status(409).json({error:'Stock or company mismatch; reload and check the selected store.'});return;}
   const bodyErr = err as Error & { type?: string };
   if (bodyErr.type === 'entity.too.large') {
     res.status(413).json({
@@ -95,6 +102,10 @@ app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
   console.error('[api] error', err);
   res.status(500).json({ error: 'Internal server error' });
 });
+
+return app;
+}
+export const app = createApp(pool);
 
 const PORT = Number(process.env.PORT ?? 3000);
 

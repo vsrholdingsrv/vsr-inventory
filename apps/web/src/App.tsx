@@ -1,75 +1,108 @@
-import { useEffect, useState } from 'react';
-import Overview from './components/Overview';
-import Scan from './components/Scan';
-import PosTerminal from './components/PosTerminal';
-import CommanderPull from './components/CommanderPull';
-import InvoiceScan from './components/InvoiceScan';
-import Stores from './components/Stores';
-import Receive from './components/Receive';
-import Ledger from './components/Ledger';
-import CycleCount from './components/CycleCount';
-import PriceBook from './components/PriceBook';
-import Promotions from './components/Promotions';
-import Fuel from './components/Fuel';
-import Lottery from './components/Lottery';
-import Ordering from './components/Ordering';
-import DailyClose from './components/DailyClose';
-import Billing from './components/Billing';
-import Login from './components/Login';
-import Users from './components/Users';
-import Leads from './components/Leads';
-import Audit from './components/Audit';
-import Reports from './components/Reports';
-import Imports from './components/Imports';
+import { useEffect, useState } from "react";
+import Overview from "./components/Overview";
+import Scan from "./components/Scan";
+import PosTerminal from "./components/PosTerminal";
+import CommanderPull from "./components/CommanderPull";
+import InvoiceScan from "./components/InvoiceScan";
+import Stores from "./components/Stores";
+import Receive from "./components/Receive";
+import Ledger from "./components/Ledger";
+import CycleCount from "./components/CycleCount";
+import PriceBook from "./components/PriceBook";
+import Promotions from "./components/Promotions";
+import Fuel from "./components/Fuel";
+import Lottery from "./components/Lottery";
+import Ordering from "./components/Ordering";
+import DailyClose from "./components/DailyClose";
+import Billing from "./components/Billing";
+import Login from "./components/Login";
+import Users from "./components/Users";
+import Leads from "./components/Leads";
+import Audit from "./components/Audit";
+import Reports from "./components/Reports";
+import Imports from "./components/Imports";
 import {
   getMe,
   logout,
   onUnauthorized,
   type AuthUser,
-} from './api';
+  getStores,
+  selectStore,
+  type Store,
+} from "./api";
 
 const TABS = [
-  'Overview',
-  'Scan',
-  'POS Terminal',
-  'Commander Pull',
-  'Invoice Scan',
-  'Stores',
-  'Receive',
-  'Cycle Count',
-  'Ledger',
-  'Price Book',
-  'Promotions',
-  'Fuel',
-  'Lottery',
-  'Ordering',
-  'Daily Close',
-  'Reports',
-  'Imports',
-  'Billing',
-  'Users',
-  'Audit',
-  'Leads',
+  "Overview",
+  "Scan",
+  "POS Terminal",
+  "Commander Pull",
+  "Invoice Scan",
+  "Stores",
+  "Receive",
+  "Cycle Count",
+  "Ledger",
+  "Price Book",
+  "Promotions",
+  "Fuel",
+  "Lottery",
+  "Ordering",
+  "Daily Close",
+  "Reports",
+  "Imports",
+  "Billing",
+  "Users",
+  "Audit",
+  "Leads",
 ] as const;
 
 type Tab = (typeof TABS)[number];
 
 /** Owner-only tabs: store admin, billing, users, activity log. */
 const OWNER_ONLY_TABS: ReadonlySet<Tab> = new Set([
-  'Stores',
-  'Billing',
-  'Users',
-  'Audit',
-  'Leads',
+  "Stores",
+  "Billing",
+  "Users",
+  "Audit",
+  "Leads",
 ]);
 
 /** Manager-or-owner tabs: price-book pull/push. Employees never see them. */
-const MANAGER_TABS: ReadonlySet<Tab> = new Set(['Commander Pull', 'Price Book', 'Reports', 'Imports']);
+const MANAGER_TABS: ReadonlySet<Tab> = new Set([
+  "Commander Pull",
+  "Price Book",
+  "Reports",
+  "Imports",
+]);
 
 export default function App() {
-  const [tab, setTab] = useState<Tab>('Overview');
+  const [tab, setTab] = useState<Tab>("Overview");
   const [user, setUser] = useState<AuthUser | null>(null);
   const [checking, setChecking] = useState(true);
+  const [stores, setStores] = useState<Store[]>([]),
+    [storeId, setStoreId] = useState(""),
+    [storeError, setStoreError] = useState("");
+  useEffect(() => {
+    let cancelled = false;
+    selectStore("");
+    setStoreId("");
+    setStores([]);
+    setStoreError("");
+    if (!user) return;
+    getStores()
+      .then((s) => {
+        if (cancelled) return;
+        setStores(s);
+        const id = s[0]?.id ?? "";
+        selectStore(id);
+        setStoreId(id);
+      })
+      .catch((e) => {
+        if (!cancelled) setStoreError(e.message);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id]);
 
   useEffect(() => {
     onUnauthorized(() => setUser(null));
@@ -89,23 +122,23 @@ export default function App() {
   // A reset/invite link always lands on the set-password screen,
   // even if someone is already signed in on this device.
   const linkParams = new URLSearchParams(window.location.search);
-  if (!user || linkParams.has('reset') || linkParams.has('invite')) {
+  if (!user || linkParams.has("reset") || linkParams.has("invite")) {
     return <Login onSignedIn={setUser} />;
   }
 
   const visibleTabs = TABS.filter((t) => {
-    if (t === 'Leads') return Boolean(user.isPlatformAdmin);
-    if (user.role === 'owner') return true;
+    if (t === "Leads") return Boolean(user.isPlatformAdmin);
+    if (user.role === "owner") return true;
     if (OWNER_ONLY_TABS.has(t)) return false;
-    if (MANAGER_TABS.has(t)) return user.role === 'manager';
+    if (MANAGER_TABS.has(t)) return user.role === "manager";
     return true;
   });
-  const activeTab = visibleTabs.includes(tab) ? tab : 'Overview';
+  const activeTab = visibleTabs.includes(tab) ? tab : "Overview";
 
   async function signOut() {
     await logout();
     setUser(null);
-    setTab('Overview');
+    setTab("Overview");
   }
 
   return (
@@ -113,9 +146,38 @@ export default function App() {
       <header className="app-header header-row">
         <div>
           <h1>VSR Inventory</h1>
-          <p>Ledger-based inventory for Verifone Commander convenience stores.</p>
+          <p>
+            Ledger-based inventory for Verifone Commander convenience stores.
+          </p>
         </div>
         <div className="user-chip">
+          <label>
+            Active store{" "}
+            <select
+              aria-label="Active store"
+              value={storeId}
+              onChange={(e) => {
+                selectStore(e.target.value);
+                setStoreId(e.target.value);
+              }}
+            >
+              {stores.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            className="secondary"
+            onClick={() =>
+              getStores()
+                .then(setStores)
+                .catch((e) => setStoreError(e.message))
+            }
+          >
+            Refresh stores
+          </button>
           <span>
             {user.name} · <span className="badge">{user.role}</span>
           </span>
@@ -129,37 +191,43 @@ export default function App() {
         {visibleTabs.map((t) => (
           <button
             key={t}
-            className={activeTab === t ? 'active' : ''}
+            className={activeTab === t ? "active" : ""}
             onClick={() => setTab(t)}
-            aria-current={activeTab === t ? 'page' : undefined}
+            aria-current={activeTab === t ? "page" : undefined}
           >
             {t}
           </button>
         ))}
       </nav>
 
-      <main>
-        {activeTab === 'Overview' && <Overview user={user} />}
-        {activeTab === 'Scan' && <Scan />}
-        {activeTab === 'POS Terminal' && <PosTerminal />}
-        {activeTab === 'Commander Pull' && <CommanderPull />}
-        {activeTab === 'Invoice Scan' && <InvoiceScan />}
-        {activeTab === 'Stores' && <Stores />}
-        {activeTab === 'Receive' && <Receive />}
-        {activeTab === 'Cycle Count' && <CycleCount />}
-        {activeTab === 'Ledger' && <Ledger />}
-        {activeTab === 'Price Book' && <PriceBook />}
-        {activeTab === 'Promotions' && <Promotions />}
-        {activeTab === 'Fuel' && <Fuel />}
-        {activeTab === 'Lottery' && <Lottery />}
-        {activeTab === 'Ordering' && <Ordering />}
-        {activeTab === 'Daily Close' && <DailyClose />}
-        {activeTab === 'Reports' && <Reports user={user} />}
-        {activeTab === 'Imports' && <Imports user={user} />}
-        {activeTab === 'Billing' && <Billing />}
-        {activeTab === 'Users' && <Users user={user} />}
-        {activeTab === 'Leads' && <Leads />}
-        {activeTab === 'Audit' && <Audit />}
+      {storeError && <p className="error">{storeError}</p>}
+      <p className="notice">
+        Live Verifone sales, register price updates and fuel synchronization are
+        pending. Reports and daily close currently include simulated
+        transactions; use a separate test store for simulations.
+      </p>
+      <main key={storeId}>
+        {activeTab === "Overview" && <Overview user={user} />}
+        {activeTab === "Scan" && <Scan />}
+        {activeTab === "POS Terminal" && <PosTerminal />}
+        {activeTab === "Commander Pull" && <CommanderPull />}
+        {activeTab === "Invoice Scan" && <InvoiceScan />}
+        {activeTab === "Stores" && <Stores />}
+        {activeTab === "Receive" && <Receive />}
+        {activeTab === "Cycle Count" && <CycleCount />}
+        {activeTab === "Ledger" && <Ledger />}
+        {activeTab === "Price Book" && <PriceBook />}
+        {activeTab === "Promotions" && <Promotions />}
+        {activeTab === "Fuel" && <Fuel />}
+        {activeTab === "Lottery" && <Lottery />}
+        {activeTab === "Ordering" && <Ordering />}
+        {activeTab === "Daily Close" && <DailyClose />}
+        {activeTab === "Reports" && <Reports user={user} />}
+        {activeTab === "Imports" && <Imports user={user} />}
+        {activeTab === "Billing" && <Billing />}
+        {activeTab === "Users" && <Users user={user} />}
+        {activeTab === "Leads" && <Leads />}
+        {activeTab === "Audit" && <Audit />}
       </main>
     </div>
   );

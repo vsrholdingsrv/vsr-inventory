@@ -146,7 +146,6 @@ export interface OverviewTotals {
 }
 
 export interface SaleResult {
-  movement: Movement;
   product: Product;
   transactionTotal: number;
 }
@@ -315,8 +314,12 @@ function mapMovement(
   };
 }
 
+let selectedStoreId='';
+export const selectStore=(id:string)=>{selectedStoreId=id;};
+export const activeStore=()=>selectedStoreId;
 async function defaultStoreId(provided?: string): Promise<string> {
   if (provided) return provided;
+  if(selectedStoreId)return selectedStoreId;
   const stores = await getStores();
   if (stores.length === 0) throw new Error('No stores configured — run the seed first.');
   return stores[0].id;
@@ -406,7 +409,7 @@ export async function getProductByBarcode(
 }
 
 export async function getOverviewTotals(storeId?: string): Promise<OverviewTotals> {
-  const q = storeId ? `?storeId=${encodeURIComponent(storeId)}` : '';
+  const q = `?storeId=${encodeURIComponent(await defaultStoreId(storeId))}`;
   const s = await request<{
     total_units: number;
     inventory_value_cost_cents: number;
@@ -435,31 +438,22 @@ export async function restockAllToPar(storeId?: string): Promise<Product[]> {
 
 /* ------------------------------------------------------------------ sales */
 
+export async function postBasket(lines: {productId:string;qty:number}[], transactionId:string, storeId?:string):Promise<{duplicate:boolean;totalCents:number;discountCents:number}> {
+  const sid=await defaultStoreId(storeId);
+  return request('/api/checkout',{method:'POST',body:JSON.stringify({storeId:sid,transactionId,lines})});
+}
+
 export async function postSale(input: {
   barcode: string;
   qty: number;
   storeId?: string;
   /** Optional note, e.g. the deal that discounted this sale. */
   note?: string;
+  transactionId?: string;
 }): Promise<SaleResult> {
   const { product, storeId } = await resolveProduct(input.barcode, input.storeId);
-  const res = await request<{ movement: MovementRow; onHand: number }>('/api/movements', {
-    method: 'POST',
-    body: JSON.stringify({
-      storeId,
-      productId: product.id,
-      type: 'sale',
-      qty: input.qty,
-      costCents: Math.round(product.cost * 100),
-      note: input.note ?? 'Sale — Scan / POS Terminal',
-    }),
-  });
-  const productsById = new Map([[product.id, { ...product, cost_cents: Math.round(product.cost * 100), price_cents: Math.round(product.price * 100) } as ProductRow]]);
-  return {
-    movement: mapMovement(res.movement, productsById),
-    product: { ...product, onHand: res.onHand },
-    transactionTotal: input.qty * product.price,
-  };
+  const res=await postBasket([{productId:product.id,qty:input.qty}],input.transactionId ?? crypto.randomUUID(),storeId);
+  return {product:{...product,onHand:product.onHand-input.qty},transactionTotal:res.totalCents/100};
 }
 
 /* ---------------------------------------------------------------- receive */

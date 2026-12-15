@@ -125,7 +125,7 @@ export function fuelRouter(pool: Pool): Router {
           [body.tankId, newLevel],
         );
         return { delivery: rows[0], newLevel };
-      });
+      }, pool);
       res.status(201).json(result);
     } catch (err) {
       if (err instanceof z.ZodError) {
@@ -166,7 +166,7 @@ export function fuelRouter(pool: Pool): Router {
           bookLevelGallons: bookLevel,
           varianceGallons: Math.round((body.gallons - bookLevel) * 100) / 100,
         };
-      });
+      }, pool);
       res.status(201).json(result);
     } catch (err) {
       if (err instanceof z.ZodError) {
