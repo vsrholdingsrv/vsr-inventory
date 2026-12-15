@@ -44,7 +44,7 @@ app.use(
       if (!origin || allowedOrigins.has(origin) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) {
         callback(null, true);
       } else {
-        callback(new Error('Origin not allowed'));
+        callback(null, false);
       }
     },
   }),
@@ -52,7 +52,7 @@ app.use(
 app.use(express.json({ limit: '10mb' }));
 
 app.get('/health', (_req: Request, res: Response) => {
-  res.json({ status: 'ok', service: 'vsr-inventory-api', version: '0.8.5', commanderMode: 'simulated' });
+  res.json({ status: 'ok', service: 'vsr-inventory-api', version: '0.8.6', commanderMode: 'simulated' });
 
 // Readiness: proves the database answers, unlike /health.
 app.get('/health/ready', async (_req: Request, res: Response) => {
