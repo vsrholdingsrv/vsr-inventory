@@ -1353,6 +1353,7 @@ export async function acceptInvite(
 export interface InviteResult {
   inviteLink: string;
   emailSent: boolean;
+ emailError?: { reason: 'not_configured' | 'refused' | 'unreachable'; detail?: string };
 }
 
 export async function inviteUser(input: {

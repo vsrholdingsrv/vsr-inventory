@@ -606,7 +606,11 @@ export function authRouter(pool: Pool): Router {
       detail: `Invited ${user.email} as ${user.role}${mail.sent ? ' (email sent)' : ' (link to share — no email provider connected)'}`,
       storeId: user.store_id,
     });
-    return { inviteLink: link, emailSent: mail.sent };
+    return {
+    inviteLink: link,
+    emailSent: mail.sent,
+    ...(mail.sent ? {} : { emailError: { reason: mail.reason ?? 'unreachable', ...(mail.detail ? { detail: mail.detail } : {}) } }),
+  };
   }
 
   /** Invite a person (owner). They set their own password. */
@@ -640,8 +644,8 @@ export function authRouter(pool: Pool): Router {
          RETURNING ${USER_COLS}`,
         [email, name, passwordHash, role, role === 'owner' ? null : storeId, req.user?.companyId],
       );
-      const { inviteLink, emailSent } = await sendInvite(rows[0], req);
-      res.status(201).json({ ...publicUser(rows[0]), inviteLink, emailSent });
+      const { inviteLink, emailSent, emailError } = await sendInvite(rows[0], req);
+      res.status(201).json({ ...publicUser(rows[0]), inviteLink, emailSent, ...(emailError ? { emailError } : {}) });
     } catch (err) {
       if (isPgUniqueViolation(err)) {
         res.status(409).json({ error: 'That email already has an account' });
@@ -674,8 +678,8 @@ export function authRouter(pool: Pool): Router {
         });
         return;
       }
-      const { inviteLink, emailSent } = await sendInvite(user, req);
-      res.json({ inviteLink, emailSent });
+      const { inviteLink, emailSent, emailError } = await sendInvite(user, req);
+      res.json({ inviteLink, emailSent, ...(emailError ? { emailError } : {}) });
     } catch (err) {
       next(err);
     }
@@ -775,7 +779,7 @@ export function authRouter(pool: Pool): Router {
          RETURNING ${USER_COLS}`,
         [ownerEmail, ownerName, passwordHash, company.id],
       );
-      const { inviteLink, emailSent } = await sendInvite(rows[0], req);
+      const { inviteLink, emailSent, emailError } = await sendInvite(rows[0], req);
       await logAudit(pool, {
         user: req.user,
         action: 'company.created',
@@ -786,6 +790,7 @@ export function authRouter(pool: Pool): Router {
         owner: publicUser(rows[0]),
         inviteLink,
         emailSent,
+      ...(emailError ? { emailError } : {}),
       });
     } catch (err) {
       if (isPgUniqueViolation(err)) {

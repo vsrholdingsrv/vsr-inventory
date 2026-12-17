@@ -20,6 +20,21 @@ import {
  * store. Employees see only their own store and cannot open Billing,
  * Stores, Price Book, Commander Pull or this tab.
  */
+type EmailError = { reason: 'not_configured' | 'refused' | 'unreachable'; detail?: string };
+
+function emailFailureMessage(emailError?: EmailError): string {
+  switch (emailError?.reason) {
+    case 'not_configured':
+      return 'Email sending is not connected yet — share this link directly';
+    case 'refused':
+      return "Email provider refused to send (until a domain is verified, invites only deliver to the account owner's email) — share this link directly";
+    case 'unreachable':
+      return 'Email provider unreachable — share this link directly';
+    default:
+      return 'Email could not be sent — share this link directly';
+  }
+}
+
 export default function Users({ user }: { user: AuthUser }) {
   const [users, setUsers] = useState<ManagedUser[]>([]);
   const [stores, setStores] = useState<Store[]>([]);
@@ -78,7 +93,7 @@ export default function Users({ user }: { user: AuthUser }) {
           );
         } else {
           setNotice(
-            `Invite created for ${name}. Email sending is not connected yet — share this link with them directly (works once, expires in 7 days):`,
+            `Invite created for ${name}. ${emailFailureMessage(res.emailError)} (works once, expires in 7 days):`,
           );
           setInviteLink(res.inviteLink);
         }
@@ -123,7 +138,7 @@ export default function Users({ user }: { user: AuthUser }) {
         );
       } else {
         setNotice(
-          `Company ${companyName} created. Email sending is not connected yet — share this owner invite link with ${companyOwnerName} directly:`,
+          `Company ${companyName} created. ${emailFailureMessage(res.emailError)}:`,
         );
         setInviteLink(res.inviteLink);
       }
@@ -148,7 +163,7 @@ export default function Users({ user }: { user: AuthUser }) {
         setNotice(`Fresh invite emailed to ${user.email}. The old link no longer works.`);
       } else {
         setNotice(
-          `Fresh invite link for ${user.name} — share it directly. The old link no longer works:`,
+          `Fresh invite link for ${user.name}. ${emailFailureMessage(res.emailError)}. The old link no longer works:`,
         );
         setInviteLink(res.inviteLink);
       }

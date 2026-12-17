@@ -9,9 +9,12 @@
  * flow works either way, nothing silently pretends to have emailed.
  */
 
+export type MailFailureReason = 'not_configured' | 'refused' | 'unreachable';
+
 export interface MailResult {
   sent: boolean;
-  reason?: string;
+  reason?: MailFailureReason;
+  detail?: string;
 }
 
 export function mailConfigured(): boolean {
@@ -31,7 +34,7 @@ export async function sendMail(input: {
 }): Promise<MailResult> {
   const apiKey = process.env.RESEND_API_KEY;
   if (!apiKey) {
-    return { sent: false, reason: 'No email provider connected yet' };
+    return { sent: false, reason: 'not_configured', detail: 'No email provider connected yet' };
   }
   try {
     const res = await fetch('https://api.resend.com/emails', {
@@ -51,12 +54,20 @@ export async function sendMail(input: {
       const detail = await res.text().catch(() => '');
       // eslint-disable-next-line no-console
       console.error('[mail] provider refused', res.status, detail.slice(0, 200));
-      return { sent: false, reason: `Email provider refused (${res.status})` };
+      return {
+        sent: false,
+        reason: 'refused',
+        detail: `Email provider refused (${res.status})${detail ? `: ${detail.slice(0, 300)}` : ''}`,
+      };
     }
     return { sent: true };
   } catch (err) {
     // eslint-disable-next-line no-console
     console.error('[mail] send failed', err);
-    return { sent: false, reason: 'Email provider unreachable' };
+    return {
+      sent: false,
+      reason: 'unreachable',
+      detail: err instanceof Error ? err.message : 'Email provider unreachable',
+    };
   }
 }
