@@ -81,6 +81,7 @@ export default function App() {
   const [stores, setStores] = useState<Store[]>([]),
     [storeId, setStoreId] = useState(""),
     [storeError, setStoreError] = useState("");
+  const [refreshingStores, setRefreshingStores] = useState(false);
   useEffect(() => {
     let cancelled = false;
     selectStore("");
@@ -110,6 +111,27 @@ export default function App() {
       .then((me) => setUser(me))
       .finally(() => setChecking(false));
   }, []);
+
+  async function refreshStores() {
+    if (refreshingStores) return;
+    setRefreshingStores(true);
+    try {
+      const refreshed = await getStores();
+      setStores(refreshed);
+      setStoreError("");
+      const id = refreshed.some((store) => store.id === storeId)
+        ? storeId
+        : (refreshed[0]?.id ?? "");
+      selectStore(id);
+      setStoreId(id);
+    } catch (e) {
+      setStoreError(
+        e instanceof Error ? e.message : "Could not refresh stores",
+      );
+    } finally {
+      setRefreshingStores(false);
+    }
+  }
 
   if (checking) {
     return (
@@ -169,14 +191,12 @@ export default function App() {
             </select>
           </label>
           <button
+            type="button"
             className="secondary"
-            onClick={() =>
-              getStores()
-                .then(setStores)
-                .catch((e) => setStoreError(e.message))
-            }
+            disabled={refreshingStores}
+            onClick={refreshStores}
           >
-            Refresh stores
+            {refreshingStores ? "Refreshing..." : "Refresh stores"}
           </button>
           <span>
             {user.name} · <span className="badge">{user.role}</span>
