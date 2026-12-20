@@ -7,7 +7,7 @@ import {
   resolveStoreId,
   withTransaction,
 } from '../db';
-import { priceFromCost } from '../pricing';
+import { isPricingMethod, priceFromCost, pricingPctError } from '../pricing';
 
 const createProductSchema = z.object({
   barcode: z.string().min(1),
@@ -100,9 +100,9 @@ export function productsRouter(pool: Pool): Router {
         res.status(400).json({ error: 'Provide priceCents or marginPct' });
         return;
       }
-      const priceCents =
+      let priceCents =
         body.priceCents ?? priceFromCost(body.costCents, body.marginPct ?? 30);
-      const marginPct =
+      let marginPct =
         body.marginPct ??
         (body.costCents > 0
           ? Math.round(((priceCents - body.costCents) / body.costCents) * 100 * 100) / 100
@@ -119,7 +119,8 @@ export function productsRouter(pool: Pool): Router {
         res.status(404).json({ error: 'Store not found' });
         return;
       }
-      const created = await (async () => {
+      if (body.priceCents === undefined) { const sp = await pool.query("SELECT pricing_method, pricing_pct FROM stores WHERE id = $1", [storeId]); const method = isPricingMethod(sp.rows[0]?.pricing_method) ? sp.rows[0].pricing_method : "markup"; if (body.marginPct === undefined && sp.rows[0]?.pricing_pct != null) marginPct = Number(sp.rows[0].pricing_pct); const pctErr = pricingPctError(marginPct, method); if (pctErr) { res.status(400).json({ error: pctErr }); return; } priceCents = priceFromCost(body.costCents, marginPct, method); }
+    const created = await (async () => {
         // Two writes, kept together: if stocking fails, remove the
         // catalog row so we never leave an invisible product behind.
         // (withTransaction uses the module pool, so it can't run against

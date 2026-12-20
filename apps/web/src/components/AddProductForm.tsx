@@ -4,7 +4,7 @@ import { createProduct, type Product } from '../api';
 /**
  * Add a product that isn't in the catalog yet — e.g. after scanning an
  * unknown barcode. The barcode is prefilled when the caller scanned one.
- * The product is created AND stocked at the home store in one call, so it
+ * The product is created AND stocked at {storeName ?? "the selected store"} in one call, so it
  * can be scanned and sold right away (creating a catalog row alone used
  * to leave it invisible to Scan).
  */
@@ -12,10 +12,12 @@ export default function AddProductForm({
   barcode: initialBarcode = '',
   onAdded,
   onCancel,
+  storeName,
 }: {
   barcode?: string;
   onAdded: (product: Product) => void;
   onCancel?: () => void;
+  storeName?: string;
 }) {
   const [barcode, setBarcode] = useState(initialBarcode);
   const [name, setName] = useState('');
@@ -42,7 +44,7 @@ export default function AddProductForm({
       return;
     }
     if (priceNum !== undefined && (!Number.isFinite(priceNum) || priceNum < 0)) {
-      setError('Enter a valid price (0 or more), or leave it blank to use cost + 30% margin.');
+      setError('Enter a valid price (0 or more), or leave it blank to use the store pricing percent (markup by default).');
       return;
     }
     setBusy(true);
@@ -54,7 +56,6 @@ export default function AddProductForm({
         category: category.trim() || undefined,
         cost: costNum,
         price: priceNum,
-        marginPct: priceNum === undefined ? 30 : undefined,
         par: Number(par) || 0,
       });
       onAdded(product);
@@ -70,7 +71,7 @@ export default function AddProductForm({
       <h2>Add a new product</h2>
       <p className="muted">
         This barcode isn&apos;t in the catalog yet. Fill in the details and it will be added and
-        stocked at the home store, ready to scan and sell.
+        stocked at {storeName ?? "the selected store"}, ready to scan and sell.
       </p>
       {error && <p className="error">{error}</p>}
       <div className="field">
@@ -123,7 +124,7 @@ export default function AddProductForm({
             step={0.01}
             value={price}
             onChange={(e) => setPrice(e.target.value)}
-            placeholder="Blank = cost + 30%"
+            placeholder="Blank = store pricing %"
           />
         </div>
       </div>

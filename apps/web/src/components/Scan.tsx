@@ -11,7 +11,7 @@ const DEMO_BARCODES = [
   { label: 'Pepsi 012000000927', barcode: '012000000927' },
 ];
 
-export default function Scan() {
+export default function Scan({ storeName }: { storeName?: string }) {
   const [saleId,setSaleId]=useState(()=>crypto.randomUUID());
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const readerRef = useRef<BrowserMultiFormatReader | null>(null);
@@ -200,7 +200,7 @@ export default function Scan() {
       {message && <p>{message}</p>}
 
       {unknownBarcode && !product && (
-        <AddProductForm
+        <AddProductForm storeName={storeName}
           barcode={unknownBarcode}
           onAdded={(p) => {
             setUnknownBarcode(null);
@@ -232,7 +232,7 @@ export default function Scan() {
             </div>
             <div>
               <span className="muted">Location</span>
-              <p>{product.location}</p>
+              <p>{product.location || "Not assigned"}</p>
             </div>
             <div>
               <span className="muted">Reorder point / Par</span>
@@ -263,7 +263,7 @@ export default function Scan() {
             </button>
             <button
               className="secondary"
-              onClick={() => setMessage(`${product.name}: ${product.onHand} on hand at ${product.location}.`)}
+              onClick={() => setMessage(`${product.name}: ${product.onHand} on hand at ${product.location || "Not assigned"}.`)}
             >
               Check stock
             </button>

@@ -16,10 +16,11 @@ const STORE_A = '4be72c43-e888-4845-8fa0-38fd718312cc';
 const STORE_B = '43fa7f4e-51c2-4a7b-88fe-ca7f1a4af480';
 
 const seenStoreParams: unknown[] = [];
+const seenSql: string[] = [];
 
 function fakePool(): Pool {
   const query = async (sql: string, params: unknown[] = []) => {
-    const s = sql.replace(/\s+/g, ' ');
+    const s = sql.replace(/\s+/g, ' '); seenSql.push(s);
     if (s.includes('FROM sessions s')) {
       const token = params[0] as string;
       // Token hashes are opaque here; the test maps by insertion order
@@ -34,7 +35,7 @@ function fakePool(): Pool {
           : [],
       };
     }
-    if (s.includes('FROM pos_transactions')) {
+    if (s.includes('FROM pos_transactions') && !s.includes('FROM movements')) {
       seenStoreParams.push(params[2] ?? null);
       return { rows: [{ revenue_cents: 10000, transactions: 40 }] };
     }
@@ -150,6 +151,20 @@ describe('profit report', () => {
     // Naming another store is refused by the store-scope middleware.
     const other = await call(`/api/reports/profit?storeId=${STORE_B}`, 'mgr-token');
     expect(other.status).toBe(403);
+  });
+
+  it('excludes simulated Commander transactions by default, includes on request', async () => {
+    seenSql.length = 0;
+    const def = await call('/api/reports/profit', 'owner-token');
+    expect(def.status).toBe(200);
+    expect(def.json.includeSimulated).toBe(false);
+    expect(seenSql.some((q) => q.includes("source <> 'commander-simulated'"))).toBe(true);
+    expect(seenSql.some((q) => q.includes('Simulated checkout'))).toBe(true);
+    seenSql.length = 0;
+    const inc = await call('/api/reports/profit?includeSimulated=true', 'owner-token');
+    expect(inc.status).toBe(200);
+    expect(inc.json.includeSimulated).toBe(true);
+    expect(seenSql.some((q) => q.includes('commander-simulated'))).toBe(false);
   });
 
   it('validates dates', async () => {

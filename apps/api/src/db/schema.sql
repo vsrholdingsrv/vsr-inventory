@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS stores (
   address       TEXT,
   is_home       BOOLEAN NOT NULL DEFAULT FALSE, -- home / first store
   register_id   TEXT,                          -- Commander register id, when known
+  pricing_method TEXT NOT NULL DEFAULT 'markup' CHECK (pricing_method IN ('markup', 'gross_margin')),
+  pricing_pct NUMERIC(6,2),
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -534,6 +536,8 @@ CREATE TABLE IF NOT EXISTS companies (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+ALTER TABLE stores ADD COLUMN IF NOT EXISTS pricing_method TEXT NOT NULL DEFAULT 'markup' CHECK (pricing_method IN ('markup', 'gross_margin'));
+ALTER TABLE stores ADD COLUMN IF NOT EXISTS pricing_pct NUMERIC(6,2);
 ALTER TABLE stores        ADD COLUMN IF NOT EXISTS company_id UUID REFERENCES companies(id);
 ALTER TABLE products      ADD COLUMN IF NOT EXISTS company_id UUID REFERENCES companies(id);
 ALTER TABLE users         ADD COLUMN IF NOT EXISTS company_id UUID REFERENCES companies(id);

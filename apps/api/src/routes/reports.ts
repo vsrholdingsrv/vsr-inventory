@@ -76,7 +76,10 @@ export function reportsRouter(pool: Pool): Router {
           : 'AND m.store_id IN (SELECT id FROM stores WHERE company_id = $3::uuid)';
         params.push(storeId ?? user.companyId);
         const range = `created_at >= $1::date AND created_at < ($2::date + INTERVAL '1 day')`;
-        const rangeM = `m.created_at >= $1::date AND m.created_at < ($2::date + INTERVAL '1 day')`;
+        const includeSimulated = req.query.includeSimulated === "true" || req.query.includeSimulated === "1";
+    const simPos = includeSimulated ? "" : " AND source <> 'commander-simulated'";
+    const simMov = includeSimulated ? "" : " AND COALESCE(m.note, '') NOT LIKE 'Simulated checkout %' AND NOT EXISTS (SELECT 1 FROM pos_transactions pt WHERE pt.source = 'commander-simulated' AND pt.store_id = m.store_id AND m.note = 'POS ' || pt.transaction_id)";
+    const rangeM = `m.created_at >= $1::date AND m.created_at < ($2::date + INTERVAL '1 day')`;
 
         const [revenue, sales, losses, returns, byProduct, inventory] =
           await Promise.all([
@@ -84,7 +87,7 @@ export function reportsRouter(pool: Pool): Router {
               `SELECT COALESCE(SUM(total_cents), 0)::INTEGER AS revenue_cents,
                       COUNT(*)::INTEGER AS transactions
                  FROM pos_transactions
-                WHERE ${range} ${storeClause}`,
+                WHERE ${range} ${storeClause}${simPos}`,
               params,
             ),
             pool.query(
@@ -92,7 +95,7 @@ export function reportsRouter(pool: Pool): Router {
                       COALESCE(SUM(-m.qty_delta * COALESCE(m.cost_cents, p.cost_cents)), 0)::INTEGER AS cogs_cents
                  FROM movements m
                  JOIN products p ON p.id = m.product_id
-                WHERE m.type = 'sale' AND ${rangeM} ${storeClauseM}`,
+                WHERE m.type = 'sale' AND ${rangeM} ${storeClauseM}${simMov}`,
               params,
             ),
             pool.query(
@@ -102,14 +105,14 @@ export function reportsRouter(pool: Pool): Router {
                  FROM movements m
                  JOIN products p ON p.id = m.product_id
                 WHERE m.type IN ('shrinkage', 'waste', 'damage', 'expired', 'count-correction') AND m.qty_delta < 0
-                  AND ${rangeM} ${storeClauseM}
+                  AND ${rangeM} ${storeClauseM}${simMov}
                 GROUP BY m.type`,
               params,
             ),
             pool.query(
               `SELECT COALESCE(SUM(m.qty_delta), 0)::INTEGER AS units
                  FROM movements m
-                WHERE m.type = 'return' AND ${rangeM} ${storeClauseM}`,
+                WHERE m.type = 'return' AND ${rangeM} ${storeClauseM}${simMov}`,
               params,
             ),
             pool.query(
@@ -121,7 +124,7 @@ export function reportsRouter(pool: Pool): Router {
                  JOIN products p ON p.id = m.product_id
                  LEFT JOIN product_stores ps
                    ON ps.product_id = p.id AND ps.store_id = m.store_id
-                WHERE m.type = 'sale' AND ${rangeM} ${storeClauseM}
+                WHERE m.type = 'sale' AND ${rangeM} ${storeClauseM}${simMov}
                 GROUP BY p.id, p.name, p.barcode
                 ORDER BY (SUM(-m.qty_delta * COALESCE(ps.price_cents, p.price_cents))
                         - SUM(-m.qty_delta * COALESCE(m.cost_cents, p.cost_cents))) DESC
@@ -153,7 +156,7 @@ export function reportsRouter(pool: Pool): Router {
         const lossValueCents = lossByType.reduce((s, l) => s + l.valueCents, 0);
         const inventoryValueCents = inventory.rows[0].value_cents as number;
 
-        res.json({
+        res.json({ includeSimulated,
           storeId,
           from,
           to,

@@ -78,7 +78,7 @@ export default function Receive() {
         <div className="card">
           <h2>{product.name}</h2>
           <p className="muted">
-            On hand: {product.onHand} · Par: {product.par} · Location: {product.location}
+            On hand: {product.onHand} · Par: {product.par} · Location: {product.location || "Not assigned"}
           </p>
           <div className="field">
             <label htmlFor="recv-qty">Quantity received</label>

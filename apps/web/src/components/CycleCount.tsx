@@ -79,7 +79,7 @@ export default function CycleCount() {
         <div className="card">
           <h2>{product.name}</h2>
           <p className="muted">
-            {product.barcode} · {product.location}
+            {product.barcode} · {product.location || "Not assigned"}
           </p>
           <div className="field">
             <label htmlFor="counted-qty">Counted quantity (on shelf)</label>

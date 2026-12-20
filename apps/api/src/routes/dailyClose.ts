@@ -46,7 +46,7 @@ export function dailyCloseRouter(pool: Pool): Router {
                 COUNT(*)::INTEGER AS transaction_count
            FROM pos_transactions
           WHERE store_id = $1::uuid
-            AND DATE(COALESCE(occurred_at, created_at)) = $2::date`,
+            AND DATE(COALESCE(occurred_at, created_at)) = $2::date AND source <> 'commander-simulated'`,
         [body.storeId, body.closeDate],
       );
       const expected = Number(sales[0]?.expected_sales_cents ?? 0);

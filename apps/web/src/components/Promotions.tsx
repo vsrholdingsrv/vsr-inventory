@@ -100,7 +100,7 @@ export default function Promotions() {
           <select value={productId} onChange={(e) => setProductId(e.target.value)}>
             {catalog.map((p) => (
               <option key={p.id} value={p.id}>
-                {p.name}
+                {p.name} · {p.barcode}
               </option>
             ))}
           </select>

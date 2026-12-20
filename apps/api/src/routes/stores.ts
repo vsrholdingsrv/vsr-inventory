@@ -1,7 +1,7 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { Pool } from 'pg';
 import { z } from 'zod';
-import { priceFromCost } from '../pricing';
+import { isPricingMethod, priceFromCost, pricingPctError, type PricingMethod } from '../pricing';
 import { isPgUniqueViolation, isUuid, resolveStoreId } from '../db';
 
 const createStoreSchema = z.object({
@@ -12,6 +12,9 @@ const createStoreSchema = z.object({
   address: z.string().optional(),
   isHome: z.boolean().optional(),
   registerId: z.string().optional(),
+  pricingMethod: z.enum(["markup", "gross_margin"]).optional(),
+  pricingPct: z.number().min(0).max(500).optional(),
+  marginPct: z.number().min(0).max(500).optional(),
 });
 
 const rolloutSchema = z.object({
@@ -21,6 +24,7 @@ const rolloutSchema = z.object({
     .optional(),
   /** Fallback margin applied to every product carried by the store. */
   defaultMarginPct: z.number().min(0).max(500).optional(),
+  pricingMethod: z.enum(["markup", "gross_margin"]).optional(),
 });
 
 export function storesRouter(pool: Pool): Router {
@@ -35,9 +39,9 @@ export function storesRouter(pool: Pool): Router {
         req.user && req.user.role !== 'owner' ? req.user.storeId : null;
       const { rows } = await pool.query(
         `SELECT s.id, s.code, s.name, s.city, s.state, s.address, s.is_home,
-                s.register_id, s.created_at,
-                (SELECT mode() WITHIN GROUP (ORDER BY ps.margin_pct)
-                   FROM product_stores ps WHERE ps.store_id = s.id) AS margin_pct
+                s.register_id, s.created_at, s.pricing_method, s.pricing_pct,
+                COALESCE((SELECT mode() WITHIN GROUP (ORDER BY ps.margin_pct)
+                   FROM product_stores ps WHERE ps.store_id = s.id), s.pricing_pct) AS margin_pct
            FROM stores s
           WHERE s.company_id = $2::uuid
             AND ($1::uuid IS NULL OR s.id = $1::uuid)
@@ -79,9 +83,13 @@ export function storesRouter(pool: Pool): Router {
   router.post('/', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const body = createStoreSchema.parse(req.body);
+    const pricingMethod = body.pricingMethod ?? "markup";
+    const pricingPct = body.pricingPct ?? body.marginPct ?? body.defaultMarginPct ?? 30;
+    const pctErr = pricingPctError(pricingPct, pricingMethod);
+    if (pctErr) { res.status(400).json({ error: pctErr }); return; }
       const { rows } = await pool.query(
-        `INSERT INTO stores (code, name, city, state, address, is_home, register_id, company_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
+        `INSERT INTO stores (code, name, city, state, address, is_home, register_id, company_id, pricing_method, pricing_pct)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
         [
           body.code,
           body.name,
@@ -91,6 +99,8 @@ export function storesRouter(pool: Pool): Router {
           body.isHome ?? false,
           body.registerId ?? null,
           req.user?.companyId,
+        pricingMethod,
+        pricingPct,
         ],
       );
       res.status(201).json(rows[0]);
@@ -120,6 +130,8 @@ export function storesRouter(pool: Pool): Router {
         state: z.string().optional(),
         address: z.string().optional(),
         isHome: z.boolean().optional(),
+      pricingMethod: z.enum(["markup", "gross_margin"]).optional(),
+      pricingPct: z.number().min(0).max(500).optional(),
       });
       const body = patchSchema.parse(req.body);
       const sets: string[] = [];
@@ -130,6 +142,8 @@ export function storesRouter(pool: Pool): Router {
         state: 'state',
         address: 'address',
         isHome: 'is_home',
+      pricingMethod: 'pricing_method',
+      pricingPct: 'pricing_pct',
       };
       for (const [key, col] of Object.entries(map)) {
         if (body[key as keyof typeof body] !== undefined) {
@@ -184,6 +198,13 @@ export function storesRouter(pool: Pool): Router {
         return;
       }
 
+      const storeRow = await pool.query("SELECT pricing_method FROM stores WHERE id = $1", [storeId]);
+      const pricingMethod: PricingMethod = body.pricingMethod ?? (isPricingMethod(storeRow.rows[0]?.pricing_method) ? storeRow.rows[0].pricing_method : "markup");
+      const pcts = [body.defaultMarginPct, ...(body.margins ?? []).map((m) => m.marginPct)].filter((v): v is number => v !== undefined);
+      const pctErr = pcts.map((v) => pricingPctError(v, pricingMethod)).find(Boolean);
+      if (pctErr) { res.status(400).json({ error: pctErr }); return; }
+      await pool.query("UPDATE stores SET pricing_method = $2, pricing_pct = COALESCE($3, pricing_pct) WHERE id = $1", [storeId, pricingMethod, body.defaultMarginPct ?? null]);
+
       const explicit = new Map(
         (body.margins ?? []).map((m) => [m.productId, m.marginPct]),
       );
@@ -204,7 +225,7 @@ export function storesRouter(pool: Pool): Router {
       for (const product of products) {
         const marginPct = explicit.get(product.id) ?? body.defaultMarginPct;
         if (marginPct === undefined) continue;
-        const priceCents = priceFromCost(product.cost_cents, marginPct);
+        const priceCents = priceFromCost(product.cost_cents, marginPct, pricingMethod);
         await pool.query(
           `INSERT INTO product_stores (store_id, product_id, margin_pct, price_cents)
            VALUES ($1, $2, $3, $4)
@@ -217,7 +238,7 @@ export function storesRouter(pool: Pool): Router {
         updated.push({ productId: product.id, marginPct, priceCents });
       }
 
-      res.json({ storeId, updatedCount: updated.length, updated });
+      res.json({ storeId, pricingMethod, pricingPct: body.defaultMarginPct ?? null, updatedCount: updated.length, updated });
     } catch (err) {
       if (err instanceof z.ZodError) {
         res.status(400).json({ error: 'Invalid rollout', details: err.issues });

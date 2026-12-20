@@ -30,6 +30,7 @@ export default function Reports({ user }: { user: AuthUser }) {
   const [stores, setStores] = useState<Store[]>([]);
   const [storeId, setStoreId] = useState<string>('');
   const [preset, setPreset] = useState(2);
+  const [includeSimulated, setIncludeSimulated] = useState(false);
   const [report, setReport] = useState<ProfitReport | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -51,13 +52,14 @@ export default function Reports({ user }: { user: AuthUser }) {
       storeId: user.role === 'owner' && storeId ? storeId : undefined,
       from,
       to,
+        includeSimulated,
     })
       .then(setReport)
       .catch((err) =>
         setError(err instanceof Error ? err.message : 'Could not load report'),
       )
       .finally(() => setLoading(false));
-  }, [preset, storeId, user.role]);
+  }, [preset, storeId, user.role, includeSimulated]);
 
   function downloadCsv() {
     if (!report) return;
@@ -123,11 +125,11 @@ export default function Reports({ user }: { user: AuthUser }) {
               ))}
             </select>
           )}
-          <button className="secondary" onClick={downloadCsv} disabled={!report}>
+          <label className="muted"><input type="checkbox" checked={includeSimulated} onChange={(e) => setIncludeSimulated(e.target.checked)} /> Include simulated Commander transactions</label><button className="secondary" onClick={downloadCsv} disabled={!report}>
             Download CSV
           </button>
         </div>
-        {error && <p className="error">{error}</p>}
+        <p className="muted">{includeSimulated ? "Including simulated Commander transactions (simulated data)." : "Simulated Commander transactions are excluded."}</p>{error && <p className="error">{error}</p>}
         {loading && <p className="muted">Loading…</p>}
       </div>
 

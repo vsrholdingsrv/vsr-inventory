@@ -33,7 +33,8 @@ export function dashboardRouter(pool: Pool): Router {
         pool.query(
           `SELECT
              ${storeId ? '1' : '(SELECT COUNT(*) FROM stores WHERE company_id = $1::uuid)'}::INTEGER AS stores,
-             COUNT(*)::INTEGER AS stocked_products,
+             COUNT(*) FILTER (WHERE par_qty > 0)::INTEGER AS stocked_products,
+          COUNT(*) FILTER (WHERE par_qty = 0)::INTEGER AS not_stocked_products,
              COALESCE(SUM(on_hand), 0)::INTEGER AS total_units,
              COALESCE(SUM(on_hand * cost_cents), 0)::INTEGER AS inventory_value_cost_cents,
              COALESCE(SUM(on_hand * price_cents), 0)::INTEGER AS inventory_value_retail_cents,
@@ -72,6 +73,7 @@ export function dashboardRouter(pool: Pool): Router {
         ...(totals[0] ?? {
           stores: 0,
           stocked_products: 0,
+        not_stocked_products: 0,
           total_units: 0,
           inventory_value_cost_cents: 0,
           inventory_value_retail_cents: 0,

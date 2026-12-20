@@ -163,7 +163,7 @@ function journeyDb() {
     if (s.includes('INSERT INTO sales_import_lines') || s.includes('INSERT INTO pos_events')) return { rows: [] };
 
     /* reports, computed from what the journey actually posted */
-    if (s.includes('FROM pos_transactions')) {
+    if (s.includes('FROM pos_transactions') && !s.includes('FROM movements')) {
       return { rows: [{ revenue_cents: posTransactions.reduce((sum, t) => sum + t.total_cents, 0), transactions: posTransactions.length }] };
     }
     if (s.includes("m.type = 'sale'") && s.includes('units_sold') && !s.includes('GROUP BY')) {

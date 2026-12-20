@@ -58,6 +58,8 @@ const TABS = [
 type Tab = (typeof TABS)[number];
 
 /** Owner-only tabs: store admin, billing, users, activity log. */
+const NAV_GROUPS: { label: string; tabs: Tab[] }[] = [{ label: "Overview", tabs: ["Overview", "Reports"] }, { label: "Inventory", tabs: ["Scan", "Receive", "Ordering", "Price Book", "Invoice Scan", "Cycle Count", "Lottery", "Fuel"] }, { label: "Sales", tabs: ["POS Terminal", "Daily Close", "Promotions"] }, { label: "Back office", tabs: ["Ledger", "Commander Pull", "Stores", "Imports", "Billing"] }, { label: "Admin", tabs: ["Users", "Audit", "Leads"] }];
+
 const OWNER_ONLY_TABS: ReadonlySet<Tab> = new Set([
   "Stores",
   "Billing",
@@ -207,28 +209,18 @@ export default function App() {
         </div>
       </header>
 
-      <nav className="tabs" aria-label="Screens">
-        {visibleTabs.map((t) => (
-          <button
-            key={t}
-            className={activeTab === t ? "active" : ""}
-            onClick={() => setTab(t)}
-            aria-current={activeTab === t ? "page" : undefined}
-          >
-            {t}
-          </button>
-        ))}
-      </nav>
+      <div className="app-body"><nav className="tabs sidebar" aria-label="Screens">
+        {NAV_GROUPS.map((g) => { const tabs = g.tabs.filter((t) => visibleTabs.includes(t)); if (!tabs.length) return null; return (<div key={g.label} className="nav-group"><span className="nav-group-label">{g.label}</span>{tabs.map((t) => (<button key={t} className={activeTab === t ? "active" : ""} onClick={() => setTab(t)} aria-current={activeTab === t ? "page" : undefined}>{t}</button>))}</div>); })}
+      </nav><div className="app-content">
 
       {storeError && <p className="error">{storeError}</p>}
       <p className="notice">
         Live Verifone sales, register price updates and fuel synchronization are
-        pending. Reports and daily close currently include simulated
-        transactions; use a separate test store for simulations.
+        pending. Reports and daily close exclude simulated Commander transactions by default (Reports has a toggle to include them).
       </p>
       <main key={storeId}>
-        {activeTab === "Overview" && <Overview user={user} />}
-        {activeTab === "Scan" && <Scan />}
+        {activeTab === "Overview" && <Overview user={user} storeName={stores.find((s) => s.id === storeId)?.name ?? "the selected store"} />}
+        {activeTab === "Scan" && <Scan storeName={stores.find((s) => s.id === storeId)?.name ?? "the selected store"} />}
         {activeTab === "POS Terminal" && <PosTerminal />}
         {activeTab === "Commander Pull" && <CommanderPull />}
         {activeTab === "Invoice Scan" && <InvoiceScan />}
@@ -248,7 +240,7 @@ export default function App() {
         {activeTab === "Users" && <Users user={user} />}
         {activeTab === "Leads" && <Leads />}
         {activeTab === "Audit" && <Audit />}
-      </main>
+      </main></div></div>
     </div>
   );
 }

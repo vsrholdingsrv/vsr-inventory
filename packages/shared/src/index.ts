@@ -41,7 +41,9 @@ export interface Product {
   updatedAt: string;
 }
 
-/** A convenience-store location. Each store carries its own margin. */
+export type PricingMethod = 'markup' | 'gross_margin';
+
+/** A convenience-store location. Each store carries its own pricing percent. */
 export interface Store {
   id: string;
   name: string;
@@ -51,11 +53,14 @@ export interface Store {
   /** POS system installed at the store. */
   posType: 'verifone-commander' | 'other';
   /**
-   * Default gross-margin percent applied when pricing new items pulled in
+   * Pricing percent (markup % by default; gross-margin % when pricingMethod is gross_margin) applied when pricing new items pulled in
    * from the Commander price book (e.g. 35 = 35%). Per-store so a
    * high-traffic site and a rural site can price the same SKU differently.
    */
   marginPct: number;
+  pricingMethod?: PricingMethod;
+  pricingPct?: number;
+  code?: string | null;
   active: boolean;
   createdAt: string;
   updatedAt: string;
@@ -165,13 +170,13 @@ export interface PosTransactionItem {
 // ---------------------------------------------------------------------------
 
 /**
- * Selling price in integer cents from a unit cost and a margin percent.
- * price = cost * (1 + marginPct / 100), rounded to the nearest cent.
+ * Selling price in integer cents from a unit cost and a pricing percent.
+ * markup (default): price = cost * (1 + pct / 100). gross_margin: price = cost / (1 - pct / 100).
  *
  * @throws RangeError when costCents is negative or marginPct is < -100
  *   (a margin below -100% would price the item below zero).
  */
-export function priceFromCost(costCents: number, marginPct: number): number {
+export function priceFromCost(costCents: number, marginPct: number, method: PricingMethod = "markup"): number {
   if (!Number.isFinite(costCents) || !Number.isFinite(marginPct)) {
     throw new RangeError('priceFromCost: costCents and marginPct must be finite numbers');
   }
@@ -181,7 +186,7 @@ export function priceFromCost(costCents: number, marginPct: number): number {
   if (marginPct < -100) {
     throw new RangeError('priceFromCost: marginPct must not be below -100');
   }
-  return Math.round(costCents * (1 + marginPct / 100));
+  if (method === "gross_margin") { if (marginPct >= 100) throw new RangeError("priceFromCost: gross margin % must be less than 100"); return Math.round(costCents / (1 - marginPct / 100)); } return Math.round(costCents * (1 + marginPct / 100));
 }
 
 /**

@@ -38,3 +38,27 @@ describe('marginPctFromCostAndPrice', () => {
     expect(marginPctFromCostAndPrice(45, 149)).toBeCloseTo(231.11, 1);
   });
 });
+
+import { grossMarginPctFromCostAndPrice, markupPctFromCostAndPrice, pricingPctError } from '../src/pricing';
+
+describe('pricing methods', () => {
+  it('markup is the default and matches the historical formula', () => {
+    expect(priceFromCost(100, 30)).toBe(130);
+    expect(priceFromCost(100, 30, 'markup')).toBe(130);
+  });
+  it('gross margin divides by (1 - margin)', () => {
+    expect(priceFromCost(100, 30, 'gross_margin')).toBe(143);
+    expect(priceFromCost(70, 30, 'gross_margin')).toBe(100);
+    expect(priceFromCost(100, 0, 'gross_margin')).toBe(100);
+  });
+  it('rejects gross margin at or above 100%', () => {
+    expect(() => priceFromCost(100, 100, 'gross_margin')).toThrow();
+    expect(pricingPctError(100, 'gross_margin')).toMatch(/less than 100/);
+    expect(pricingPctError(30, 'gross_margin')).toBeNull();
+    expect(pricingPctError(150, 'markup')).toBeNull();
+  });
+  it('distinguishes markup % from gross margin %', () => {
+    expect(markupPctFromCostAndPrice(100, 130)).toBeCloseTo(30);
+    expect(grossMarginPctFromCostAndPrice(100, 130)).toBeCloseTo(23.08, 1);
+  });
+});

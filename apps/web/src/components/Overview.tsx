@@ -16,7 +16,7 @@ function money(n: number): string {
   return `$${n.toFixed(2)}`;
 }
 
-export default function Overview({ user }: { user: AuthUser }) {
+export default function Overview({ user, storeName }: { user: AuthUser; storeName?: string }) {
   const seesMoney = user.role !== 'employee';
   const [today, setToday] = useState<ProfitReport | null>(null);
   const [week, setWeek] = useState<ProfitReport | null>(null);
@@ -67,6 +67,7 @@ export default function Overview({ user }: { user: AuthUser }) {
   // for in-stock items — low-stock alerts never fired.
   const low = products.filter((p) => p.onHand > 0 && p.par > 0 && p.onHand < p.par);
   const out = products.filter((p) => p.onHand <= 0 && p.par > 0);
+  const notStocked = products.filter((p) => p.par <= 0);
 
   async function handleRestockAll() {
     setRestocking(true);
@@ -136,11 +137,12 @@ export default function Overview({ user }: { user: AuthUser }) {
           </>
         )}
         <div className="card">
-          <span className="muted">Low / out of stock</span>
+          <span className="muted">Low / out of stock (stocked, par &gt; 0)</span>
           <p className="stat">
             <span className="alert-low">{totals?.lowStockCount ?? low.length} low</span>
             {' / '}
             <span className="alert-out">{totals?.outOfStockCount ?? out.length} out</span>
+            <span className="muted"> · {totals?.notStockedCount ?? notStocked.length} not stocked / unconfigured (par 0)</span>
           </p>
         </div>
       </div>
@@ -160,7 +162,7 @@ export default function Overview({ user }: { user: AuthUser }) {
       </div>
 
       {showAddProduct && (
-        <AddProductForm
+        <AddProductForm storeName={storeName}
           onAdded={(p) => {
             setShowAddProduct(false);
             setProducts((ps) => [...ps, p]);
@@ -211,7 +213,7 @@ export default function Overview({ user }: { user: AuthUser }) {
                 <td>{p.par}</td>
                 <td>{money(p.price)}</td>
                 {seesMoney && <td>{money(p.cost)}</td>}
-                <td>{p.location}</td>
+                <td>{p.location || "Not assigned"}</td>
               </tr>
             ))}
           </tbody>

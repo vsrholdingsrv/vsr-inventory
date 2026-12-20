@@ -162,3 +162,25 @@ input, select, textarea { font-size: 16px; } /* stops iOS zoom-on-focus */
   .login-wrap { padding: 12px; align-items: flex-start; padding-top: 8vh; }
   video.scan-video { max-width: 100%; }
 }
+
+/* Sidebar navigation (desktop) with grouped tabs; horizontal scroll on mobile. */
+.app { max-width: 1280px; }
+.app-body { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 20px; align-items: start; }
+.app-content { min-width: 0; }
+nav.tabs.sidebar { flex-direction: column; flex-wrap: nowrap; margin: 0; position: sticky; top: 16px; }
+.nav-group { display: flex; flex-direction: column; gap: 4px; margin-bottom: 14px; }
+.nav-group-label { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #0a5f52; padding: 0 4px 2px; }
+nav.tabs.sidebar button { text-align: left; }
+@media (max-width: 800px) {
+  .app-body { display: block; }
+  nav.tabs.sidebar { flex-direction: row; overflow-x: auto; position: static; margin: 12px 0 16px; padding-bottom: 4px; }
+  .nav-group { flex-direction: row; align-items: center; margin: 0; }
+  .nav-group-label { white-space: nowrap; }
+  nav.tabs.sidebar button { white-space: nowrap; }
+}
+
+/* Login branding, matching the VSR Inventory website teal and app cards. */
+.login-wrap { min-height: 100vh; background: linear-gradient(160deg, #07332d 0%, #0a5f52 55%, #0b5fff 130%); padding: 24px 16px; }
+.login-card { border-top: 6px solid #0a5f52; box-shadow: 0 18px 50px rgba(0,0,0,0.35); }
+.login-card h1 { color: #07332d; letter-spacing: -0.02em; }
+.login-card button[type="submit"] { background: #0a5f52; border-color: #0a5f52; }

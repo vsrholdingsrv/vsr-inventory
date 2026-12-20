@@ -145,6 +145,11 @@ describe('stores / products routes with a fake pool', () => {
               ],
             }
           : null,
+      // POST /api/stores (add store)
+      (q) =>
+        q.sql.includes('INSERT INTO stores')
+          ? { rows: [{ id: STORE_ID, code: q.params?.[0], name: q.params?.[1], city: q.params?.[2], pricing_method: q.params?.[8], pricing_pct: q.params?.[9] }] }
+          : null,
       // POST /api/products duplicate barcode -> unique violation
       (q) => {
         if (q.sql.includes('INSERT INTO products')) {
@@ -213,7 +218,11 @@ describe('stores / products routes with a fake pool', () => {
     expect(body.barcode).toBe('049000050103');
   });
 
-  it('POST /api/products with a duplicate barcode returns 409, not 500', async () => {
+  it("POST /api/stores creates store with pricing method", async () => { const res = await fetch(`${base}/api/stores`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "New Store", code: "NEW1", city: "Detroit", pricingMethod: "gross_margin", pricingPct: 25 }) }); expect(res.status).toBe(201); const json = (await res.json()) as any; expect(json.pricing_method).toBe("gross_margin"); expect(json.pricing_pct).toBe(25); });
+it("POST /api/stores rejects gross margin >= 100", async () => { const res = await fetch(`${base}/api/stores`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Bad", code: "BAD1", city: "Detroit", pricingMethod: "gross_margin", pricingPct: 100 }) }); expect(res.status).toBe(400); });
+it("rollout gross_margin prices cost/(1-margin)", async () => { const res = await fetch(`${base}/api/stores/${STORE_ID}/rollout`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ defaultMarginPct: 50, pricingMethod: "gross_margin" }) }); expect(res.status).toBe(200); const json = (await res.json()) as any; expect(json.pricingMethod).toBe("gross_margin"); expect(json.updated.map((u: any) => u.priceCents).sort()).toEqual([190, 220]); });
+
+it('POST /api/products with a duplicate barcode returns 409, not 500', async () => {
     const res = await fetch(`${base}/api/products`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

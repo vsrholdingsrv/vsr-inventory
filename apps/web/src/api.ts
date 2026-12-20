@@ -59,8 +59,11 @@ export interface Store {
   city?: string;
   /** Verifone Commander model/version, when known. */
   commanderModel?: string;
-  /** Margin % applied on top of cost to preview the selling price. */
+  /** Pricing % applied to cost (markup % by default; gross-margin % when pricingMethod is gross_margin) to preview the selling price. */
   marginPct: number;
+  pricingMethod: "markup" | "gross_margin";
+  pricingPct: number;
+  code?: string | null;
   status: 'live' | 'pilot' | 'rollout' | 'planned';
 }
 
@@ -143,6 +146,7 @@ export interface OverviewTotals {
   totalRetailValue: number;
   lowStockCount: number;
   outOfStockCount: number;
+  notStockedCount: number;
 }
 
 export interface SaleResult {
@@ -172,8 +176,10 @@ interface StoreRow {
   state?: string | null;
   address?: string | null;
   is_home?: boolean | null;
-  /** Most common per-product margin at this store (NUMERIC comes back as a string). */
+  /** Most common per-product pricing % at this store (NUMERIC comes back as a string). */
   margin_pct?: number | string | null;
+  pricing_method?: string | null;
+  pricing_pct?: number | string | null;
 }
 
 interface MovementRow {
@@ -279,9 +285,12 @@ function mapStore(row: StoreRow): Store {
     name: row.name,
     address: row.address ?? undefined,
     city: row.city ?? undefined,
-    // The backend returns the store's most common per-product margin;
+    // The backend returns the store's most common per-product pricing %;
     // fall back to 30 only when the store carries nothing yet.
     marginPct: row.margin_pct != null ? Number(row.margin_pct) : 30,
+    pricingMethod: row.pricing_method === "gross_margin" ? "gross_margin" : "markup",
+    pricingPct: row.pricing_pct != null ? Number(row.pricing_pct) : row.margin_pct != null ? Number(row.margin_pct) : 30,
+    code: row.code,
     status: row.is_home ? 'pilot' : 'planned',
   };
 }
@@ -416,6 +425,7 @@ export async function getOverviewTotals(storeId?: string): Promise<OverviewTotal
     inventory_value_retail_cents: number;
     low_stock_products: number;
     out_of_stock_products: number;
+    not_stocked_products?: number;
   }>(`/api/dashboard/summary${q}`);
   return {
     totalUnits: s.total_units,
@@ -423,6 +433,7 @@ export async function getOverviewTotals(storeId?: string): Promise<OverviewTotal
     totalRetailValue: centsToDollars(s.inventory_value_retail_cents),
     lowStockCount: s.low_stock_products,
     outOfStockCount: s.out_of_stock_products,
+    notStockedCount: s.not_stocked_products ?? 0,
   };
 }
 
@@ -710,17 +721,18 @@ export async function getStores(): Promise<Store[]> {
 
 export async function updateStore(
   storeId: string,
-  patch: Partial<Pick<Store, 'marginPct' | 'status' | 'commanderModel'>> & {
+  patch: Partial<Pick<Store, 'marginPct' | 'pricingMethod' | 'status' | 'commanderModel'>> & {
     name?: string;
     city?: string;
     address?: string;
   },
 ): Promise<Store> {
-  // marginPct is per-product, not per-store: it is applied via rollout.
+  // marginPct is per-product, not per-store: it is applied via rollout,
+  // interpreted as markup % unless pricingMethod is gross_margin.
   if (patch.marginPct !== undefined) {
     await request(`/api/stores/${encodeURIComponent(storeId)}/rollout`, {
       method: 'POST',
-      body: JSON.stringify({ defaultMarginPct: patch.marginPct }),
+      body: JSON.stringify({ defaultMarginPct: patch.marginPct, pricingMethod: patch.pricingMethod }),
     });
   }
   const namePatch: Record<string, string> = {};
@@ -740,6 +752,8 @@ export async function updateStore(
 }
 
 /* ----------------------------------------------------------------- ledger */
+
+export async function createStore(input: { name: string; code: string; city: string; pricingMethod: "markup" | "gross_margin"; pricingPct: number }): Promise<Store> { const row = await request<StoreRow>("/api/stores", { method: "POST", body: JSON.stringify(input) }); return mapStore(row); }
 
 export async function getMovements(storeId?: string): Promise<Movement[]> {
   const q = storeId ? `?storeId=${encodeURIComponent(storeId)}` : '';
@@ -1409,6 +1423,7 @@ export async function getAudit(): Promise<AuditEntry[]> {
 
 export interface ProfitReport {
   storeId: string | null;
+  includeSimulated?: boolean;
   from: string;
   to: string;
   revenueCents: number;
@@ -1440,9 +1455,11 @@ export async function getProfitReport(input: {
   storeId?: string;
   from: string;
   to: string;
+  includeSimulated?: boolean;
 }): Promise<ProfitReport> {
   const q = new URLSearchParams({ from: input.from, to: input.to });
   if (input.storeId) q.set('storeId', input.storeId);
+  if (input.includeSimulated) q.set('includeSimulated', 'true');
   return request<ProfitReport>(`/api/reports/profit?${q.toString()}`);
 }
 
