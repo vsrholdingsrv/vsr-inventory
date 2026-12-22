@@ -15,6 +15,7 @@ const createStoreSchema = z.object({
   pricingMethod: z.enum(["markup", "gross_margin"]).optional(),
   pricingPct: z.number().min(0).max(500).optional(),
   marginPct: z.number().min(0).max(500).optional(),
+  defaultMarginPct: z.number().min(0).max(500).optional(),
 });
 
 const rolloutSchema = z.object({
