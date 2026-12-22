@@ -16,7 +16,7 @@ function money(n: number): string {
   return `$${n.toFixed(2)}`;
 }
 
-export default function Overview({ user, storeName }: { user: AuthUser; storeName?: string }) {
+export default function Overview({ user, storeName, storeNames }: { user: AuthUser; storeName?: string; storeNames?: string[] }) {
   const seesMoney = user.role !== 'employee';
   const [today, setToday] = useState<ProfitReport | null>(null);
   const [week, setWeek] = useState<ProfitReport | null>(null);
@@ -162,7 +162,7 @@ export default function Overview({ user, storeName }: { user: AuthUser; storeNam
       </div>
 
       {showAddProduct && (
-        <AddProductForm storeName={storeName}
+        <AddProductForm storeName={storeName} storeNames={storeNames}
           onAdded={(p) => {
             setShowAddProduct(false);
             setProducts((ps) => [...ps, p]);

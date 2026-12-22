@@ -219,7 +219,7 @@ export default function App() {
         pending. Reports and daily close exclude simulated Commander transactions by default (Reports has a toggle to include them).
       </p>
       <main key={storeId}>
-        {activeTab === "Overview" && <Overview user={user} storeName={stores.find((s) => s.id === storeId)?.name ?? "the selected store"} />}
+        {activeTab === "Overview" && <Overview user={user} storeName={stores.find((s) => s.id === storeId)?.name ?? "the selected store"} storeNames={stores.map((s) => s.name)} />}
         {activeTab === "Scan" && <Scan storeName={stores.find((s) => s.id === storeId)?.name ?? "the selected store"} />}
         {activeTab === "POS Terminal" && <PosTerminal />}
         {activeTab === "Commander Pull" && <CommanderPull />}

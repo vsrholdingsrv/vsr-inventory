@@ -13,11 +13,13 @@ export default function AddProductForm({
   onAdded,
   onCancel,
   storeName,
+  storeNames,
 }: {
   barcode?: string;
   onAdded: (product: Product) => void;
   onCancel?: () => void;
   storeName?: string;
+  storeNames?: string[];
 }) {
   const [barcode, setBarcode] = useState(initialBarcode);
   const [name, setName] = useState('');
@@ -44,7 +46,7 @@ export default function AddProductForm({
       return;
     }
     if (priceNum !== undefined && (!Number.isFinite(priceNum) || priceNum < 0)) {
-      setError('Enter a valid price (0 or more), or leave it blank to use the store pricing percent (markup by default).');
+      setError('Enter a valid price (0 or more), or leave it blank to price each store with its own margin.');
       return;
     }
     setBusy(true);
@@ -70,8 +72,8 @@ export default function AddProductForm({
     <div className="card">
       <h2>Add a new product</h2>
       <p className="muted">
-        This barcode isn&apos;t in the catalog yet. Fill in the details and it will be added and
-        stocked at {storeName ?? "the selected store"}, ready to scan and sell.
+        This barcode isn&apos;t in the catalog yet. Fill in the details and it will be
+        added to all {storeNames?.length ? storeNames.length + ' stores (' + storeNames.join(', ') + ')' : 'stores in the company'}, each priced with that store's own margin, ready to scan and sell in every store.
       </p>
       {error && <p className="error">{error}</p>}
       <div className="field">
@@ -116,7 +118,7 @@ export default function AddProductForm({
           />
         </div>
         <div className="field">
-          <label htmlFor="add-price">Price ($, optional)</label>
+          <label htmlFor="add-price">Price ($, optional{storeName ? ' — applies to ' + storeName + ' only' : ''})</label>
           <input
             id="add-price"
             type="number"
@@ -124,7 +126,7 @@ export default function AddProductForm({
             step={0.01}
             value={price}
             onChange={(e) => setPrice(e.target.value)}
-            placeholder="Blank = store pricing %"
+            placeholder="Blank = each store's margin"
           />
         </div>
       </div>

@@ -96,10 +96,6 @@ export function productsRouter(pool: Pool): Router {
   router.post('/', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const body = createProductSchema.parse(req.body);
-      if (body.priceCents === undefined && body.marginPct === undefined) {
-        res.status(400).json({ error: 'Provide priceCents or marginPct' });
-        return;
-      }
       let priceCents =
         body.priceCents ?? priceFromCost(body.costCents, body.marginPct ?? 30);
       let marginPct =
@@ -119,8 +115,38 @@ export function productsRouter(pool: Pool): Router {
         res.status(404).json({ error: 'Store not found' });
         return;
       }
-      if (body.priceCents === undefined) { const sp = await pool.query("SELECT pricing_method, pricing_pct FROM stores WHERE id = $1", [storeId]); const method = isPricingMethod(sp.rows[0]?.pricing_method) ? sp.rows[0].pricing_method : "markup"; if (body.marginPct === undefined && sp.rows[0]?.pricing_pct != null) marginPct = Number(sp.rows[0].pricing_pct); const pctErr = pricingPctError(marginPct, method); if (pctErr) { res.status(400).json({ error: pctErr }); return; } priceCents = priceFromCost(body.costCents, marginPct, method); }
-    const created = await (async () => {
+  // Every store in the company gets a product_stores row, priced from
+  // that store's own pricing_pct/pricing_method. An explicit priceCents
+  // applies to the selected store only; an explicit marginPct overrides
+  // the percent (each store's method still applies). Par applies to
+  // every store; on-hand starts at 0 (no quantity in the form).
+  const { rows: companyStoreRows } = await pool.query(
+    'SELECT id, pricing_method, pricing_pct FROM stores WHERE company_id = $1::uuid ORDER BY code',
+    [req.user?.companyId],
+  );
+  const companyStores: any[] = companyStoreRows.length
+    ? companyStoreRows
+    : [{ id: storeId, pricing_method: 'markup', pricing_pct: marginPct }];
+  if (!companyStores.some((st) => st.id === storeId)) {
+    res.status(404).json({ error: 'Store not found' });
+    return;
+  }
+  const storePricing = companyStores.map((st) => {
+    const method = isPricingMethod(st.pricing_method) ? st.pricing_method : 'markup';
+    const pct = body.marginPct ?? (st.pricing_pct != null ? Number(st.pricing_pct) : 30);
+    const explicit = body.priceCents !== undefined && st.id === storeId;
+    return { storeId: st.id as string, pct, method,
+      priceCents: explicit ? body.priceCents! : priceFromCost(body.costCents, pct, method) };
+  });
+  for (const st of storePricing) {
+    if (body.priceCents !== undefined && st.storeId === storeId) continue;
+    const pctErr = pricingPctError(st.pct, st.method);
+    if (pctErr) { res.status(400).json({ error: pctErr }); return; }
+  }
+  const selected = storePricing.find((st) => st.storeId === storeId)!;
+  priceCents = selected.priceCents;
+  marginPct = selected.pct;
+  const created = await (async () => {
         // Two writes, kept together: if stocking fails, remove the
         // catalog row so we never leave an invisible product behind.
         // (withTransaction uses the module pool, so it can't run against
@@ -131,16 +157,18 @@ export function productsRouter(pool: Pool): Router {
           [body.barcode, body.name, body.category ?? null, body.costCents, priceCents, req.user?.companyId],
         );
         try {
-          await pool.query(
-            `INSERT INTO product_stores (store_id, product_id, margin_pct, price_cents, par_qty)
-             VALUES ($1, $2, $3, $4, $5)
-             ON CONFLICT (store_id, product_id)
-             DO UPDATE SET margin_pct = EXCLUDED.margin_pct,
-                           price_cents = EXCLUDED.price_cents,
-                           par_qty = EXCLUDED.par_qty,
-                           updated_at = now()`,
-            [storeId, rows[0].id, marginPct, priceCents, body.parQty ?? 0],
-          );
+      for (const st of storePricing) {
+        await pool.query(
+          `INSERT INTO product_stores (store_id, product_id, margin_pct, price_cents, par_qty)
+           VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT (store_id, product_id)
+           DO UPDATE SET margin_pct = EXCLUDED.margin_pct,
+                         price_cents = EXCLUDED.price_cents,
+                         par_qty = EXCLUDED.par_qty,
+                         updated_at = now()`,
+          [st.storeId, rows[0].id, st.pct, st.priceCents, body.parQty ?? 0],
+        );
+      }
         } catch (err) {
           await pool.query(`DELETE FROM products WHERE id = $1::uuid`, [rows[0].id]);
           throw err;
