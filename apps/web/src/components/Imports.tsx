@@ -178,7 +178,7 @@ export default function Imports({ user }: { user: AuthUser }) {
         <div className="card">
           <h3 style={{ marginTop: 0 }}>Preview — {filename}</h3>
           {preview.fatal && <p className="error">{preview.fatal}</p>}
-          {preview.duplicateFile && (
+          {preview.overlap && <p className="error">{preview.overlap.message}</p>} {preview.duplicateFile && (
             <p className="error">
               This exact file was already imported for this store (
               {preview.duplicateFile.filename},{' '}
@@ -259,7 +259,7 @@ export default function Imports({ user }: { user: AuthUser }) {
               disabled={
                 busy ||
                 !!preview.fatal ||
-                !!preview.duplicateFile ||
+                !!Boolean(preview.duplicateFile) || Boolean(preview.overlap) ||
                 !preview.summary ||
                 preview.summary.postedCount === 0
               }

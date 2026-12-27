@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import Overview from "./components/Overview";
+import Overview from "./components/Overview"
+import { Logo } from "./components/Logo";
 import Scan from "./components/Scan";
 import PosTerminal from "./components/PosTerminal";
 import CommanderPull from "./components/CommanderPull";
@@ -169,7 +170,7 @@ export default function App() {
     <div className="app">
       <header className="app-header header-row">
         <div>
-          <h1>VSR Inventory</h1>
+          <h1><Logo /></h1>
           <p>
             Ledger-based inventory for Verifone Commander convenience stores.
           </p>
@@ -211,7 +212,7 @@ export default function App() {
 
       <div className="app-body"><nav className="tabs sidebar" aria-label="Screens">
         {NAV_GROUPS.map((g) => { const tabs = g.tabs.filter((t) => visibleTabs.includes(t)); if (!tabs.length) return null; return (<div key={g.label} className="nav-group"><span className="nav-group-label">{g.label}</span>{tabs.map((t) => (<button key={t} className={activeTab === t ? "active" : ""} onClick={() => setTab(t)} aria-current={activeTab === t ? "page" : undefined}>{t}</button>))}</div>); })}
-      </nav><div className="app-content">
+      <a className="support-link" href="mailto:vsrholdingsrv@gmail.com">Support: vsrholdingsrv@gmail.com</a></nav><div className="app-content">
 
       {storeError && <p className="error">{storeError}</p>}
       <p className="notice">
@@ -219,7 +220,7 @@ export default function App() {
         pending. Reports and daily close exclude simulated Commander transactions by default (Reports has a toggle to include them).
       </p>
       <main key={storeId}>
-        {activeTab === "Overview" && <Overview user={user} storeName={stores.find((s) => s.id === storeId)?.name ?? "the selected store"} storeNames={stores.map((s) => s.name)} />}
+        {activeTab === "Overview" && <Overview user={user} storeName={stores.find((s) => s.id === storeId)?.name ?? "the selected store"} onNavigate={(t) => setTab(t as Tab)} availableTabs={visibleTabs} storeNames={stores.map((s) => s.name)} />}
         {activeTab === "Scan" && <Scan storeName={stores.find((s) => s.id === storeId)?.name ?? "the selected store"} />}
         {activeTab === "POS Terminal" && <PosTerminal />}
         {activeTab === "Commander Pull" && <CommanderPull />}

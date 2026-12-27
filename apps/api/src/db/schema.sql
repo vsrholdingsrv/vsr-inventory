@@ -507,6 +507,8 @@ CREATE TABLE IF NOT EXISTS sales_import_lines (
 );
 CREATE INDEX IF NOT EXISTS idx_sales_import_lines_import
   ON sales_import_lines (import_id);
+ALTER TABLE sales_import_lines ADD COLUMN IF NOT EXISTS transaction_date DATE;
+ALTER TABLE sales_import_lines ADD COLUMN IF NOT EXISTS transaction_id TEXT;
 
 -- --------------------------------- password reset + invites (v0.6.0)
 -- One-time links for password recovery and employee invitations.

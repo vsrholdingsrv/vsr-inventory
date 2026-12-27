@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Logo } from './Logo';
 import {
   acceptInvite,
   forgotPassword,
@@ -112,7 +113,7 @@ export default function Login({
   return (
     <div className="login-wrap">
       <div className="card login-card">
-        <h1>VSR Inventory</h1>
+        <h1><Logo /></h1>
         <p className="muted">
           Ledger-based inventory for Verifone Commander convenience stores.
         </p>

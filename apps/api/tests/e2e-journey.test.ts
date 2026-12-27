@@ -140,7 +140,7 @@ function journeyDb() {
     }
 
     /* imports */
-    if (s.includes('FROM sales_imports') && s.includes('file_hash')) {
+    if (s.includes('import-overlap-check')) return { rows: [] }; if (s.includes('FROM sales_imports') && s.includes('file_hash')) {
       return { rows: importHashes.has(params[1] as string) ? [{ id: 'imp-1', filename: 'sales.csv', created_at: new Date().toISOString() }] : [] };
     }
     if (s.includes('INSERT INTO sales_imports')) {

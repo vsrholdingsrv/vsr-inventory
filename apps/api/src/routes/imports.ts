@@ -3,6 +3,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { Pool } from 'pg';
 import { z } from 'zod';
 import {
+  findImportOverlap,
   parseSalesCsv,
   type ColumnMapping,
   type SalesCsvRow,
@@ -29,6 +30,8 @@ const mappingSchema = z
     unitPrice: z.string().nullable().optional(),
     lineTotal: z.string().nullable().optional(),
     name: z.string().nullable().optional(),
+    transactionDate: z.string().nullable().optional(),
+    transactionId: z.string().nullable().optional(),
   })
   .optional();
 
@@ -53,6 +56,8 @@ interface ClassifiedLine {
   onHand: number | null;
   status: 'posted' | 'unmatched' | 'insufficient_stock' | 'invalid';
   detail: string | null;
+  transactionDate: string | null;
+  transactionId: string | null;
 }
 
 function fileHash(csvText: string): string {
@@ -68,9 +73,10 @@ function aggregate(rows: SalesCsvRow[]): SalesCsvRow[] {
       invalid.push(row);
       continue;
     }
-    const existing = byBarcode.get(row.barcode);
+    const key = `${row.barcode}|${row.transactionDate ?? ''}|${row.transactionId ?? ''}`;
+    const existing = byBarcode.get(key);
     if (!existing) {
-      byBarcode.set(row.barcode, { ...row });
+      byBarcode.set(key, { ...row });
     } else {
       existing.qty += row.qty;
       existing.lineTotalCents =
@@ -126,7 +132,7 @@ async function classify(
       productName: null,
       onHand: null,
       status: 'invalid',
-      detail: row.error,
+      detail: row.error, transactionDate: row.transactionDate, transactionId: row.transactionId,
     };
     if (row.error) return base;
     const product = byBarcode.get(row.barcode);
@@ -194,6 +200,24 @@ export function importsRouter(pool: Pool): Router {
   }
 
   /** Preview: parse + classify. Posts nothing. */
+  async function overlapFor(storeId: string, csvText: string, lines: ClassifiedLine[]) {
+    const posted = lines.filter((l) => l.status === 'posted');
+    if (!posted.length) return null;
+    const { rows } = await pool.query(
+      `/* import-overlap-check */ SELECT l.import_id, i.filename, l.barcode, l.qty, l.unit_price_cents,
+              l.transaction_date::text AS transaction_date, l.transaction_id
+         FROM sales_import_lines l JOIN sales_imports i ON i.id = l.import_id
+        WHERE i.store_id = $1 AND i.file_hash <> $2 AND l.status = 'posted'`,
+      [storeId, fileHash(csvText)],
+    );
+    return findImportOverlap(posted, rows.map((r: any) => ({
+      importId: String(r.import_id), fileName: r.filename ?? null, barcode: r.barcode,
+      quantity: Number(r.qty), unitPriceCents: r.unit_price_cents == null ? null : Number(r.unit_price_cents),
+      transactionDate: r.transaction_date ? String(r.transaction_date).slice(0, 10) : null,
+      transactionId: r.transaction_id ?? null,
+    })));
+  }
+
   router.post('/sales/preview', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const parsed = previewSchema.safeParse(req.body);
@@ -221,7 +245,7 @@ export function importsRouter(pool: Pool): Router {
         mapping: result.mapping,
         lines,
         summary: summarize(lines, shelfPrice),
-        duplicateFile: duplicate
+        overlap: duplicate ? null : await overlapFor(storeId, csvText, lines), duplicateFile: duplicate
           ? { filename: duplicate.filename, createdAt: duplicate.created_at }
           : null,
       });
@@ -265,7 +289,11 @@ export function importsRouter(pool: Pool): Router {
 
       // Transaction on the injected pool (not the module pool) so the
       // whole confirm path is testable with a fake pool.
-      const client = await pool.connect();
+      const overlap = await overlapFor(storeId, csvText, lines);
+    if (overlap) {
+      return res.status(409).json({ error: 'overlapping_import', message: overlap.message, overlap });
+    }
+    const client = await pool.connect();
       let importId: string;
       try {
         await client.query('BEGIN');
@@ -306,8 +334,8 @@ export function importsRouter(pool: Pool): Router {
           await client.query(
             `INSERT INTO sales_import_lines
                (import_id, product_id, barcode, name, qty,
-                unit_price_cents, line_total_cents, status, detail)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+                unit_price_cents, line_total_cents, status, detail, transaction_date, transaction_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
             [
               id,
               line.productId,
@@ -318,6 +346,8 @@ export function importsRouter(pool: Pool): Router {
               line.lineTotalCents,
               line.status,
               line.detail,
+              line.transactionDate,
+              line.transactionId,
             ],
           );
           if (line.status === 'posted' && line.productId) {

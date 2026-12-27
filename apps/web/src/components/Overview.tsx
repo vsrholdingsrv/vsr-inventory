@@ -16,7 +16,7 @@ function money(n: number): string {
   return `$${n.toFixed(2)}`;
 }
 
-export default function Overview({ user, storeName, storeNames }: { user: AuthUser; storeName?: string; storeNames?: string[] }) {
+export default function Overview({ user, storeName, storeNames, onNavigate, availableTabs }: { user: AuthUser; storeName?: string; storeNames?: string[]; onNavigate?: (tab: string) => void; availableTabs?: string[] }) {
   const seesMoney = user.role !== 'employee';
   const [today, setToday] = useState<ProfitReport | null>(null);
   const [week, setWeek] = useState<ProfitReport | null>(null);
@@ -124,7 +124,20 @@ export default function Overview({ user, storeName, storeNames }: { user: AuthUs
           <span className="muted">Total units on hand</span>
           <p className="stat">{totals?.totalUnits ?? products.reduce((s, p) => s + p.onHand, 0)}</p>
         </div>
-        {seesMoney && (
+        <div className="card dashboard-extras">
+<h2>Quick actions</h2>
+<div className="quick-actions">
+<button className="primary" onClick={() => setShowAddProduct(true)}>Add product</button>
+{(!availableTabs || availableTabs.includes('Receive')) && <button className="secondary" onClick={() => onNavigate?.('Receive')}>Receive</button>}
+{(!availableTabs || availableTabs.includes('POS Terminal')) && <button className="secondary" onClick={() => onNavigate?.('POS Terminal')}>POS</button>}
+{(!availableTabs || availableTabs.includes('Cycle Count')) && <button className="secondary" onClick={() => onNavigate?.('Cycle Count')}>Count</button>}
+</div>
+<h2>Stock health</h2>
+{(() => { const total = Math.max(products.length, 1); const outCount = products.filter((p) => p.onHand <= 0).length; const lowCount = products.filter((p) => p.onHand > 0 && p.onHand < (p.par ?? p.reorderPoint)).length; const healthy = Math.max(products.length - outCount - lowCount, 0); const bars = [{ label: 'Healthy stock', value: healthy, cls: 'bar-healthy' }, { label: 'Low stock', value: lowCount, cls: 'bar-low' }, { label: 'Out of stock', value: outCount, cls: 'bar-out' }]; return (<div className="stock-chart" role="img" aria-label="Stock health chart">{bars.map((b) => (<div className="chart-row" key={b.label}><span>{b.label}</span><div className="chart-track"><div className={`chart-fill ${b.cls}`} style={{ width: `${Math.round((b.value / total) * 100)}%` }} /></div><strong>{b.value}</strong></div>))}</div>); })()}
+<h2>Alerts</h2>
+{products.some((p) => p.onHand < (p.par ?? p.reorderPoint)) ? (<ul className="alerts-list">{products.filter((p) => p.onHand <= 0).slice(0, 5).map((p) => <li key={`out-${p.id}`} className="alert-out">Out of stock: {p.name}</li>)}{products.filter((p) => p.onHand > 0 && p.onHand < (p.par ?? p.reorderPoint)).slice(0, 5).map((p) => <li key={`low-${p.id}`} className="alert-low">Low stock: {p.name} ({p.onHand} left)</li>)}</ul>) : <p className="muted">No stock alerts right now.</p>}
+</div>
+{seesMoney && (
           <>
             <div className="card">
               <span className="muted">Inventory value (cost)</span>

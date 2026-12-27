@@ -1501,7 +1501,7 @@ export interface ImportPreview {
   mapping: ColumnMapping;
   lines: ImportLine[];
   summary?: ImportSummary;
-  duplicateFile: { filename: string; createdAt: string } | null;
+  duplicateFile: { filename: string; createdAt: string } | null; overlap: { reason: string; overlappingRows: number; previousFileName: string | null; message: string } | null;
 }
 
 export interface SalesImport {

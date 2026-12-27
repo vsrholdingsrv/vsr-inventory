@@ -13,7 +13,7 @@ export interface ColumnMapping {
   qty: string | null;
   unitPrice: string | null;
   lineTotal: string | null;
-  name: string | null;
+  name: string | null; transactionDate: string | null; transactionId: string | null;
 }
 
 export interface SalesCsvRow {
@@ -23,6 +23,8 @@ export interface SalesCsvRow {
   qty: number;
   unitPriceCents: number | null;
   lineTotalCents: number | null;
+  transactionDate: string | null;
+  transactionId: string | null;
   error: string | null;
 }
 
@@ -79,6 +81,8 @@ const SYNONYMS: Record<keyof ColumnMapping, string[]> = {
   qty: ['qty', 'quantity', 'units', 'units sold', 'qty sold', 'sold', 'count', 'quantity sold'],
   unitPrice: ['price', 'unit price', 'retail', 'retail price', 'each', 'sell price', 'selling price'],
   lineTotal: ['total', 'extended', 'extended price', 'amount', 'sales', 'line total', 'total sales', 'revenue', 'ext price'],
+  transactionDate: ['date', 'transaction date', 'sale date', 'sold at', 'transaction time', 'datetime', 'timestamp'],
+  transactionId: ['transaction id', 'txn id', 'receipt id', 'receipt number', 'order id', 'invoice id'],
   name: ['name', 'description', 'item', 'item name', 'product', 'product name', 'item description'],
 };
 
@@ -94,11 +98,13 @@ export function detectMapping(headers: string[]): ColumnMapping {
     unitPrice: null,
     lineTotal: null,
     name: null,
+    transactionDate: null,
+    transactionId: null,
   };
   const used = new Set<string>();
   // Exact synonym match first, in a fixed priority order so 'total'
   // never steals the unit-price column and vice versa.
-  for (const key of ['barcode', 'qty', 'lineTotal', 'unitPrice', 'name'] as const) {
+  for (const key of ['barcode', 'qty', 'lineTotal', 'unitPrice', 'name', 'transactionDate', 'transactionId'] as const) {
     for (const header of headers) {
       if (used.has(header)) continue;
       if (SYNONYMS[key].includes(normalizeHeader(header))) {
@@ -140,7 +146,7 @@ export function parseSalesCsv(
   if (table.length === 0) {
     return {
       headers: [],
-      mapping: { barcode: null, qty: null, unitPrice: null, lineTotal: null, name: null },
+      mapping: { barcode: null, qty: null, unitPrice: null, lineTotal: null, name: null, transactionDate: null, transactionId: null },
       rows: [],
       fatal: 'The file is empty.',
     };
@@ -172,6 +178,8 @@ export function parseSalesCsv(
   const iPrice = idx(mapping.unitPrice);
   const iTotal = idx(mapping.lineTotal);
   const iName = idx(mapping.name);
+  const iDate = idx(mapping.transactionDate);
+  const iTxn = idx(mapping.transactionId);
 
   const rows: SalesCsvRow[] = [];
   for (let r = 1; r < table.length; r++) {
@@ -195,6 +203,8 @@ export function parseSalesCsv(
       qty: qty ?? 0,
       unitPriceCents,
       lineTotalCents,
+      transactionDate: parseTransactionDate(iDate >= 0 ? cells[iDate] : undefined),
+      transactionId: iTxn >= 0 ? (cells[iTxn] ?? "").trim() || null : null,
       error,
     });
   }
@@ -202,4 +212,56 @@ export function parseSalesCsv(
     return { headers, mapping, rows, fatal: 'The file has a header but no sales rows.' };
   }
   return { headers, mapping, rows, fatal: null };
+}
+
+export function parseTransactionDate(value: string | undefined): string | null {
+  const raw = (value ?? '').trim();
+  if (!raw) return null;
+  const iso = raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (iso) return `${iso[1]}-${iso[2].padStart(2, '0')}-${iso[3].padStart(2, '0')}`;
+  const us = raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (us) return `${us[3]}-${us[1].padStart(2, '0')}-${us[2].padStart(2, '0')}`;
+  const parsed = new Date(raw);
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString().slice(0, 10);
+}
+export interface PreviousImportLine {
+  importId: string;
+  fileName: string | null;
+  barcode: string;
+  quantity: number;
+  unitPriceCents: number | null;
+  transactionDate: string | null;
+  transactionId: string | null;
+}
+export interface ImportOverlap {
+  reason: 'transaction_id' | 'date_sku' | 'identical_rows';
+  overlappingRows: number;
+  previousImportId: string;
+  previousFileName: string | null;
+  message: string;
+}
+export function findImportOverlap(rows: Array<Pick<SalesCsvRow, "barcode" | "qty" | "unitPriceCents" | "transactionDate" | "transactionId"> & { error?: string | null }>, previous: PreviousImportLine[]): ImportOverlap | null {
+  const valid = rows.filter((r) => !r.error && r.barcode);
+  if (!valid.length || !previous.length) return null;
+  const make = (reason: ImportOverlap['reason'], count: number, line: PreviousImportLine, detail: string): ImportOverlap => ({
+    reason, overlappingRows: count, previousImportId: line.importId, previousFileName: line.fileName,
+    message: `Overlapping sales import blocked: ${count} row(s) ${detail} a previous completed import for this store${line.fileName ? ` (${line.fileName})` : ''}. Import a file covering only new sales so stock is not double-counted.`,
+  });
+  const byTxn = new Map(previous.filter((l) => l.transactionId).map((l) => [l.transactionId as string, l]));
+  const txnHits = valid.filter((r) => r.transactionId && byTxn.has(r.transactionId));
+  if (txnHits.length) return make('transaction_id', txnHits.length, byTxn.get(txnHits[0].transactionId as string)!, 'share transaction IDs with');
+  const dateKey = (d: string | null, b: string, q: number) => `${d}|${b}|${q}`;
+  const byDate = new Map(previous.filter((l) => l.transactionDate).map((l) => [dateKey(l.transactionDate, l.barcode, l.quantity), l]));
+  const dateHits = valid.filter((r) => r.transactionDate && byDate.has(dateKey(r.transactionDate, r.barcode, r.qty)));
+  if (dateHits.length) return make('date_sku', dateHits.length, byDate.get(dateKey(dateHits[0].transactionDate, dateHits[0].barcode, dateHits[0].qty))!, 'overlap transaction dates and SKUs already covered by');
+  if (valid.some((r) => r.transactionDate || r.transactionId)) return null;
+  const rowKey = (b: string, q: number, p: number | null) => `${b}|${q}|${p ?? ''}`;
+  const incoming = valid.map((r) => rowKey(r.barcode, r.qty, r.unitPriceCents)).sort().join(';');
+  const groups = new Map<string, PreviousImportLine[]>();
+  for (const line of previous) groups.set(line.importId, [...(groups.get(line.importId) ?? []), line]);
+  for (const lines of groups.values()) {
+    const prevKey = lines.map((l) => rowKey(l.barcode, l.quantity, l.unitPriceCents)).sort().join(';');
+    if (lines.length === valid.length && prevKey === incoming) return make('identical_rows', valid.length, lines[0], 'are identical to rows in');
+  }
+  return null;
 }

@@ -76,7 +76,7 @@ describe('parseSalesCsv', () => {
 /* ------------------------------------------------------------ route flow */
 
 const movements: unknown[][] = [];
-const importHashes = new Set<string>();
+const importHashes = new Set<string>(); const postedLines: any[] = []; const importMeta = new Map<string, any>();
 
 function fakePool(): Pool {
   const query = async (sql: string, params: unknown[] = []) => {
@@ -114,7 +114,7 @@ function fakePool(): Pool {
       };
     }
     if (s.includes('INSERT INTO sales_imports')) {
-      importHashes.add(params[2] as string);
+      importHashes.add(params[2] as string); importMeta.set('imp-1', { file_name: params[1], file_hash: params[2], store_id: params[0] });
       return { rows: [{ id: 'imp-1' }] };
     }
     if (s.includes('INSERT INTO movements')) {
@@ -123,13 +123,19 @@ function fakePool(): Pool {
     }
     if (
       s.includes('INSERT INTO pos_transactions') ||
-      s.includes('INSERT INTO sales_import_lines') ||
+
       s.includes('INSERT INTO pos_events') ||
       s.includes('INSERT INTO audit_log')
     ) {
       return { rows: [] };
     }
-    throw new Error(`fake pool: unhandled SQL: ${s}`);
+    if (s.includes('import-overlap-check')) return { rows: postedLines.filter((l) => l.store_id === params[0] && l.file_hash !== params[1]) };
+if (s.includes('INSERT INTO sales_import_lines')) {
+const [import_id, , barcode, , qty, unit_price_cents, , status, , transaction_date, transaction_id] = params as any[];
+if (status === 'posted') { const meta = importMeta.get(import_id); postedLines.push({ import_id, store_id: meta?.store_id, file_name: meta?.file_name ?? null, file_hash: meta?.file_hash, barcode, qty, unit_price_cents, transaction_date, transaction_id }); }
+return { rows: [] };
+}
+throw new Error(`fake pool: unhandled SQL: ${s}`);
   };
   return {
     query,
@@ -238,4 +244,26 @@ describe('sales import flow', () => {
     expect(String(json.error)).toContain('already imported');
     expect(movements).toHaveLength(1);
   });
+it('blocks overlapping dated import and allows non-overlapping', async () => {
+const dated = (date: string, qty: number) => ['Date,UPC,Description,Qty Sold,Unit Price', `${date},${COKE},Coca-Cola 20oz,${qty},1.21`].join('\n');
+const first = await call('/api/imports/sales', 'owner-token', { storeId: STORE_A, filename: 'overlap.csv', csvText: dated('2026-12-20', 2) });
+expect(first.status, JSON.stringify(first.json)).toBe(201);
+const overlapCsv = dated('2026-12-20', 2) + '\n';
+const preview = await call('/api/imports/sales/preview', 'owner-token', { storeId: STORE_A, csvText: overlapCsv });
+expect(preview.json.overlap?.reason).toBe('date_sku');
+const blocked = await call('/api/imports/sales', 'owner-token', { storeId: STORE_A, filename: 'overlap.csv', csvText: overlapCsv });
+expect(blocked.status).toBe(409);
+expect(blocked.json.error).toBe('overlapping_import');
+expect(blocked.json.message).toContain('double-counted');
+const nextDay = await call('/api/imports/sales', 'owner-token', { storeId: STORE_A, filename: 'overlap.csv', csvText: dated('2026-12-21', 2) });
+expect(nextDay.status).toBe(201);
+});
+it('blocks same transaction IDs in a different file', async () => {
+const txnCsv = ['Transaction ID,UPC,Qty Sold,Unit Price', `TXN-9001,${COKE},1,1.21`].join('\n');
+const first = await call('/api/imports/sales', 'owner-token', { storeId: STORE_A, filename: 'overlap.csv', csvText: txnCsv });
+expect(first.status, JSON.stringify(first.json)).toBe(201);
+const blocked = await call('/api/imports/sales', 'owner-token', { storeId: STORE_A, filename: 'overlap.csv', csvText: txnCsv + '\n' });
+expect(blocked.status).toBe(409);
+expect(blocked.json.overlap?.reason).toBe('transaction_id');
+});
 });
