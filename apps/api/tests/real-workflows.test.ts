@@ -369,3 +369,25 @@ it("keeps checkout store-scoped, uses configured prices and resumes instead of d
     vi.unstubAllEnvs();
   }
 });
+
+it("matches device OCR rows, leaves unknown UPCs unposted and rejects unreadable scans", async () => {
+  const storeId = f.ids.store;
+  const before = await call('/api/products?storeId=' + storeId);
+  const rows = [
+    "Red Bull Distribution Company Inc.", "Invoice: 2039427858",
+    "RB1718 2 48 AUDIT COLA 8.4OZ LS $45.99 $2.40 $8.00 $0.00 $80.78",
+    "049000050103",
+    "RB249731 1 24 W PEACH 12OZ $58.71 $2.40 $8.00 $0.00 $53.11",
+    "611269002706", "Units Delivered 72", "INVOICE $133.89"
+  ];
+  const draft = await call('/api/invoices/scan','POST',{storeId,ocrRows:rows,ocrText:rows.join('\n')});
+  expect(draft.status,JSON.stringify(draft.data)).toBe(201);
+  expect(draft.data.reader).toBe('phone');
+  expect(draft.data.lines).toHaveLength(2);
+  expect(draft.data.lines).toEqual(expect.arrayContaining([
+    expect.objectContaining({qty:48,barcode:'049000050103',unit_cost_cents:168,product_id:f.ids.product}),
+    expect.objectContaining({qty:24,barcode:'611269002706',unit_cost_cents:221,product_id:null}),
+  ]));
+  expect((await call('/api/invoices/scan','POST',{storeId,ocrText:'blur'})).status).toBe(422);
+  expect((await call('/api/products?storeId='+storeId)).data).toEqual(before.data);
+});

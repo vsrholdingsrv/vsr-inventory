@@ -117,6 +117,7 @@ export default function InvoiceScan() {
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [cloudRead, setCloudRead] = useState(false);
   const [ocrStatus, setOcrStatus] = useState<string | null>(null);
   const [ocrText, setOcrText] = useState<string | null>(null);
   const [showManual, setShowManual] = useState(false);
@@ -231,7 +232,10 @@ export default function InvoiceScan() {
         setOcrStatus('Trying the server reader…');
       }
       setOcrStatus('Matching lines to the catalog…');
-      const created = await scanInvoice(clean.blob, undefined, text, rows.length ? rows : undefined);
+      if (!cloudRead && !rows.length && !text.trim()) {
+        throw new Error('No text was readable. Try a clearer photo, paste invoice text, or enter the lines manually.');
+      }
+      const created = await scanInvoice(cloudRead ? clean.blob : null, undefined, text, rows.length ? rows : undefined);
       setDraft(created);
       // Show the text the server's reader actually used — not the phone's
       // own read, which is only the fallback.
@@ -296,12 +300,14 @@ export default function InvoiceScan() {
       <div className="card">
         <h2>Invoice Scan</h2>
         <p className="muted">
-          Photograph or upload a supplier invoice. The photo is sent to the
-          server and read there, and the lines become a draft — nothing posts
-          until you review and confirm each line. For the best read, lay the
-          invoice flat, fill the frame with it, and use good light — a folded
-          or angled photo misreads quantities and prices.
+          Read a photo on this device for free. Only the extracted text and rows are sent
+          to your store for matching. Review each line before posting stock.
         </p>
+        <label style={{display: 'block', marginBottom: 12}}>
+          <input type="checkbox" checked={cloudRead} disabled={busy}
+            onChange={e => setCloudRead(e.target.checked)} /> Use cloud reader for this session
+          (uploads the photo and may incur provider charges)
+        </label>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <label className="primary" style={{ cursor: 'pointer', padding: '9px 14px', borderRadius: 6 }}>
             Take photo

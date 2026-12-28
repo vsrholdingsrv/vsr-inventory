@@ -64,9 +64,9 @@ export function leadsRouter(pool: Pool): Router {
         res.status(429).json({ error: 'Too many messages — please call us instead.' });
         return;
       }
-      await pool.query(
+      const saved = await pool.query(
         `INSERT INTO leads (name, store, email, phone, message)
-         VALUES ($1, $2, $3, $4, $5)`,
+         VALUES ($1, $2, $3, $4, $5) RETURNING id`,
         [name, store || null, email || null, phone || null, message],
       );
       record(ip);
@@ -85,6 +85,9 @@ export function leadsRouter(pool: Pool): Router {
           '',
           'Reply to the sender directly; all enquiries are in the app Leads tab.',
         ].join('\n'),
+      }).then(result => {
+        // Correlate provider acceptance without logging the sender, recipient or message.
+        console.info('[lead-notification]', saved.rows[0]?.id, result.sent ? 'accepted' : result.reason);
       });
       res.status(201).json({ ok: true });
     } catch (err) {
