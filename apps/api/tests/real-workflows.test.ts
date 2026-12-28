@@ -263,3 +263,23 @@ it("applies promotions to checkout on the server", async () => {
   expect(r.data.totalCents).toBe(199);
   expect(r.data.discountCents).toBe(199);
 });
+
+it("blocks a conflicting UPC even on a previously matched draft without changing stock", async () => {
+  const draft = await call("/api/invoices/manual", "POST", {
+    storeId: f.ids.store, supplier: "Audit Vendor", invoiceNumber: "MISMATCH",
+    lines: [{ name: "Audit Cola", barcode: "999999999999", qty: 50, unitCostCents: 100 }],
+  });
+  expect(draft.status).toBe(201);
+  const line = draft.data.lines[0];
+  expect(line.status).toBe("unmatched");
+  expect(line.product_id).toBeNull();
+  expect(draft.data.warnings.length).toBeGreaterThan(0);
+  const confirm = () => call("/api/invoices/" + draft.data.id + "/confirm", "POST", { lineIds: [line.id] });
+  expect((await confirm()).status).toBe(400);
+  await f.pool.query("UPDATE invoice_lines SET product_id=$1, status='matched' WHERE id=$2", [f.ids.product, line.id]);
+  const before = await call("/api/products?storeId=" + f.ids.store);
+  const result = await confirm();
+  expect(result.status).toBe(400);
+  expect(result.data.error).toMatch(/barcode/);
+  expect((await call("/api/products?storeId=" + f.ids.store)).data).toEqual(before.data);
+});

@@ -681,6 +681,20 @@ router.patch('/:id/lines/:lineId', requireRowStore(pool, 'invoice_scans', { para
           [req.params.id],
         );
 
+        // Recheck old drafts too, including those created by the former fuzzy matcher.
+        const { rows: catalog } = await client.query(
+          'SELECT id, name, barcode, cost_cents FROM products WHERE company_id = $1::uuid',
+          [req.user?.companyId],
+        );
+        const selected = lineRows.filter((line) => body.lineIds.includes(line.id));
+        const matches = matchInvoiceLines(selected.map((line) => ({
+          name: line.name, barcode: line.barcode ?? undefined,
+          qty: line.qty, unitCostCents: line.unit_cost_cents,
+        })), catalog);
+        if (matches.some((m, i) => !m.productId || m.productId !== selected[i].product_id)) {
+          throw new Error('Invoice product no longer matches the catalog. Check the barcode and create a new draft.');
+        }
+
         const draft: InvoiceDraft = {
           id: scan.id,
           storeId: scan.store_id,

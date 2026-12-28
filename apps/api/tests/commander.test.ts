@@ -40,13 +40,13 @@ describe('Commander Pull classification', () => {
     expect(SIMULATED_PRICE_BOOK).toHaveLength(20);
   });
 
-  it('classifies 16 new, 3 duplicate, 1 inactive against the demo catalog', () => {
+  it('classifies 15 new, 4 duplicate, 1 inactive against the demo catalog', () => {
     const classified = classifyPriceBook(SIMULATED_PRICE_BOOK, DEMO_CATALOG);
     const counts = classified.reduce<Record<string, number>>((acc, c) => {
       acc[c.classification] = (acc[c.classification] ?? 0) + 1;
       return acc;
     }, {});
-    expect(counts).toEqual({ new: 16, duplicate: 3, inactive: 1 });
+    expect(counts).toEqual({ new: 15, duplicate: 4, inactive: 1 });
   });
 
   it('marks the discontinued jerky inactive, never new', () => {
@@ -57,11 +57,12 @@ describe('Commander Pull classification', () => {
 });
 
 describe('importPriceBook (add-new-only)', () => {
-  it('adds only the 16 new items; updated is always 0; duplicates/inactive skipped', () => {
+  it('adds only the 15 new items; updated is always 0; duplicates/inactive skipped', () => {
     const result = importPriceBook(SIMULATED_PRICE_BOOK, DEMO_CATALOG);
-    expect(result.added).toHaveLength(16);
+    expect(result.added).toHaveLength(15);
     expect(result.updated).toBe(0);
-    expect(result.skipped).toHaveLength(4);
+    expect(result.skipped).toHaveLength(5);
+    expect(result.added.map((i) => i.upc)).not.toContain('028400090516');
     expect(result.added.map((i) => i.upc)).not.toContain('049000050103');
     expect(result.added.map((i) => i.upc)).not.toContain('098765432109');
   });

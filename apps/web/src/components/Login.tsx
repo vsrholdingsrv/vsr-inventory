@@ -44,20 +44,30 @@ export default function Login({
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
 
+  const [attempt, setAttempt] = useState(0);
+  const [offline, setOffline] = useState(false);
   useEffect(() => {
-    if (linkToken) {
+    if (mode === 'setpassword' && linkToken) {
       tokenInfo(linkToken)
         .then(setLinkInfo)
         .catch(() => setLinkInfo({ valid: false }));
       return;
     }
-    getAuthStatus()
-      .then((s) => setNeedsSetup(s.needsSetup))
-      .catch(() =>
-        setError('Cannot reach the server. It may be waking up — try again in a few seconds.'),
-      );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    if (mode !== 'signin') return;
+    const controller = new AbortController();
+    let active = true;
+    setOffline(false);
+    const timeout = window.setTimeout(() => controller.abort(), 45000);
+    getAuthStatus(controller.signal)
+      .then((s) => { if (active) setNeedsSetup(s.needsSetup); })
+      .catch(() => { if (active) setOffline(true); })
+      .finally(() => window.clearTimeout(timeout));
+    return () => {
+      active = false;
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [mode, linkToken, attempt]);
 
   function clearLinkParams() {
     window.history.replaceState({}, '', window.location.pathname);
@@ -95,7 +105,6 @@ export default function Login({
           setConfirm('');
           setEmail(linkInfo.email ?? '');
           setNotice('Password updated. Sign in with your new password.');
-          getAuthStatus().then((s) => setNeedsSetup(s.needsSetup)).catch(() => {});
         }
         return;
       }
@@ -132,9 +141,6 @@ export default function Login({
                   onClick={() => {
                     clearLinkParams();
                     setMode('signin');
-                    getAuthStatus()
-                      .then((s) => setNeedsSetup(s.needsSetup))
-                      .catch(() => {});
                   }}
                 >
                   Go to sign in
@@ -234,7 +240,11 @@ export default function Login({
 
         {mode === 'signin' && (
           <>
-            {needsSetup === null && !error && <p className="muted">Loading…</p>}
+            {needsSetup === null && (offline ? (
+              <div role="alert">The server did not respond. Your entries are still here.{' '}
+                <button type="button" onClick={() => setAttempt((n) => n + 1)}>Retry connection</button>
+              </div>
+            ) : <p role="status" className="muted">Connecting to your store… You can enter your details while the server starts.</p>)}
             {needsSetup && (
               <div className="notice">
                 <strong>First run.</strong> Create the owner account to get
@@ -282,7 +292,7 @@ export default function Login({
                 )}
               </div>
               {error && <p className="error">{error}</p>}
-              <button className="primary" type="submit" disabled={busy || needsSetup === null}>
+              <button className="primary" type="submit" disabled={busy}>
                 {busy
                   ? 'Please wait…'
                   : needsSetup

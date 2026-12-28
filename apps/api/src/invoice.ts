@@ -339,18 +339,10 @@ export interface MatchedInvoiceLine extends InvoiceLineInput {
   matchReason: string;
 }
 
-function normalizeName(name: string): string {
-  return name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim();
-}
 
 /**
  * Match OCR lines to the catalog.
- * 1. Exact barcode match wins.
- * 2. Otherwise a fuzzy name match: every significant word of the shorter
- *    name must appear in the longer one (e.g. "Coca-Cola 20oz" ~ "Coca-Cola").
+ * A supplied barcode must match exactly. Without one, require a unique exact name.
  * Anything else is 'unmatched' and can never be confirmed or posted.
  */
 export function matchInvoiceLines(
@@ -366,17 +358,13 @@ export function matchInvoiceLines(
         return { ...line, status: 'matched' as const, productId: hit.id, matchReason: `barcode ${line.barcode}` };
       }
     }
-    const lineWords = normalizeName(line.name)
-      .split(' ')
-      .filter((w) => w.length > 2 && !/^\d+(\.\d+)?(oz|ct|lb|pk)?$/.test(w));
-    const nameHit = catalog.find((p) => {
-      const productWords = normalizeName(p.name).split(' ');
-      const shorter = lineWords.length <= productWords.length ? lineWords : productWords;
-      const longer = lineWords.length <= productWords.length ? productWords : lineWords;
-      return shorter.length > 0 && shorter.every((w) => longer.includes(w));
-    });
-    if (nameHit) {
-      return { ...line, status: 'matched' as const, productId: nameHit.id, matchReason: `name fuzzy match: ${nameHit.name}` };
+    // Never substitute a similar SKU, flavor or pack size for an unknown UPC.
+    const key = line.name.trim().toLowerCase();
+    const candidates = line.barcode || !key ? [] :
+      catalog.filter((p) => p.name.trim().toLowerCase() === key);
+    if (candidates.length === 1) {
+      const nameHit = candidates[0];
+      return { ...line, status: 'matched' as const, productId: nameHit.id, matchReason: `unique name match: ${nameHit.name}` };
     }
     return {
       ...line,

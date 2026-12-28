@@ -1229,8 +1229,8 @@ export interface ManagedUser extends AuthUser {
 }
 
 /** True when no account exists yet and the owner setup screen should show. */
-export async function getAuthStatus(): Promise<{ needsSetup: boolean }> {
-  return request('/api/auth/status');
+export async function getAuthStatus(signal?: AbortSignal): Promise<{ needsSetup: boolean }> {
+  return request('/api/auth/status', { signal });
 }
 
 /** One-time first-run owner creation. Stores the session token. */
