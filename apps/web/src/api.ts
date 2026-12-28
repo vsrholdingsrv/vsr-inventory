@@ -1565,3 +1565,17 @@ export interface Lead {
 export async function listLeads(): Promise<Lead[]> {
   return request<Lead[]>('/api/leads');
 }
+
+export interface Hosted {
+  mode: 'test' | 'live' | null;
+  email: boolean;
+  cloudReader: boolean;
+  plan?: 'core' | 'pro';
+  pending?: boolean;
+  manage?: boolean;
+  status?: string;
+  url?: string;
+}
+export async function hosted(action: 'status'|'checkout'|'portal', plan?: 'core'|'pro'): Promise<Hosted> {
+  return request('/api/billing/hosted', {method:'POST', body:JSON.stringify({storeId:await defaultStoreId(),action,plan})});
+}

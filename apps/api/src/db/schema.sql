@@ -640,3 +640,12 @@ BEGIN
 END; $$ LANGUAGE plpgsql;
 DROP TRIGGER IF EXISTS trg_stock_guard ON movements;
 CREATE TRIGGER trg_stock_guard BEFORE INSERT ON movements FOR EACH ROW EXECUTE FUNCTION guard_stock();
+
+-- Checkout state is separate from manually recorded agreements.
+CREATE TABLE IF NOT EXISTS hosted_checkouts (
+  store_id uuid REFERENCES stores(id) ON DELETE CASCADE,
+  live boolean NOT NULL,
+  session_id text NOT NULL UNIQUE,
+  plan text NOT NULL CHECK (plan IN ('core','pro')),
+  PRIMARY KEY (store_id, live)
+);

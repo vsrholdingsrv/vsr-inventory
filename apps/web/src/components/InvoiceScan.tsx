@@ -144,17 +144,21 @@ export default function InvoiceScan() {
   const [manualSupplier, setManualSupplier] = useState('');
   const [manualInvoiceNo, setManualInvoiceNo] = useState('');
   const [manualLines, setManualLines] = useState<
-    { name: string; qty: string; cost: string }[]
+    { name: string; barcode?: string; qty: string; cost: string }[]
   >([{ name: '', qty: '', cost: '' }]);
 
   async function handleManual() {
     const lines = manualLines
       .filter((l) => l.name.trim() && Number(l.qty) > 0)
       .map((l) => ({
-        name: l.name.trim(),
+        name: l.name.trim(), barcode: l.barcode?.trim() || undefined,
         qty: Number(l.qty),
         unitCostCents: Math.round(Number(l.cost || 0) * 100),
       }));
+    if (lines.some(l => l.barcode && !/^\d{12}$/.test(l.barcode))) {
+      setError('Enter a 12-digit UPC or leave it blank for exact name matching.');
+      return;
+    }
     if (!manualSupplier.trim()) {
       setError('Enter the supplier name for the manual invoice.');
       return;
@@ -198,6 +202,9 @@ export default function InvoiceScan() {
       setOcrStatus('Cleaning up the photo…');
       const clean = await preprocessImage(file);
       setOcrStatus('Reading the invoice photo…');
+      let text = '';
+      let rows: string[] = [];
+      try {
       worker = await createWorker('eng', undefined, {
         logger: (m) => {
           if (m.status === 'recognizing text' && typeof m.progress === 'number') {
@@ -213,17 +220,16 @@ export default function InvoiceScan() {
       // row from words sharing a vertical band, instead of trusting the
       // reader's line order (which splits one row across several lines).
       const { data } = await worker.recognize(clean.blob, {}, { text: true, tsv: true });
-      const text = data.text ?? '';
+      text = data.text ?? '';
       setOcrText(text);
-      if (text.trim().length < 20) {
-        throw new Error(
-          'Could not read any text from this photo. Try a closer, well-lit shot of the full invoice.',
-        );
-      }
-      const rows =
+      rows =
         typeof data.tsv === 'string' && clean.height > 0
           ? groupWordsIntoRows(data.tsv, clean.height)
           : [];
+      } catch {
+        // The server can still read the cleaned image when the browser worker fails.
+        setOcrStatus('Trying the server reader…');
+      }
       setOcrStatus('Matching lines to the catalog…');
       const created = await scanInvoice(clean.blob, undefined, text, rows.length ? rows : undefined);
       setDraft(created);
@@ -379,7 +385,7 @@ export default function InvoiceScan() {
               />
             </div>
             {manualLines.map((l, idx) => (
-              <div key={idx} style={{ display: 'flex', gap: 8, marginBottom: 6 }}>
+              <div key={idx} style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 6 }}>
                 <input
                   type="text"
                   placeholder="Product name"
@@ -391,6 +397,9 @@ export default function InvoiceScan() {
                   }
                   style={{ flex: '2 1 160px' }}
                 />
+                <input aria-label="UPC (optional)" placeholder="UPC (optional)" inputMode="numeric"
+                  value={l.barcode ?? ''} onChange={e => setManualLines(rows => rows.map((r,i) =>
+                    i === idx ? {...r, barcode:e.target.value} : r))} />
                 <input
                   type="number"
                   min={0}
