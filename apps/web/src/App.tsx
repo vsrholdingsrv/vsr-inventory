@@ -96,7 +96,12 @@ export default function App() {
       .then((s) => {
         if (cancelled) return;
         setStores(s);
-        const id = s[0]?.id ?? "";
+        const returned = new URLSearchParams(window.location.search).get("billing");
+        const id = s.find(store => store.id === returned)?.id ?? s[0]?.id ?? "";
+        if (returned && id === returned) {
+          setTab("Billing");
+          window.history.replaceState({}, "", window.location.pathname);
+        }
         selectStore(id);
         setStoreId(id);
       })

@@ -397,7 +397,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
             // readable text is a 422, never the demo invoice: the old
             // OCR_PROVIDER=sample path returned the fixed Core-Mark sample for
             // every photo, which is why real invoices "scanned" as sample data.
-            extracted = await provider.extract(body.ocrText ?? body.imageBase64 ?? '');
+            extracted = await provider.extract(body.ocrText ?? '');
           }
         }
       } catch (e) {

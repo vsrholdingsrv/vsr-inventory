@@ -1,18 +1,10 @@
+import { hostedBilling, stripeMode } from './hostedBilling';
 import { Router, Request, Response, NextFunction } from 'express';
 import { Pool } from 'pg';
 import { z } from 'zod';
 import { isPgForeignKeyViolation } from '../db';
 
-/**
- * billing.ts — subscription records (v0.2.0).
- *
- * Honest scaffolding, not a payment flow: a subscription records the
- * plan a store agreed to and its monthly price. No card is charged here
- * and no checkout URL is faked — the Stripe checkout that collects
- * payment is a separate step that needs the owner's Stripe account, and
- * until it exists the record is the agreement, with payment collected
- * outside the app. Any UI built on this must say so.
- */
+
 
 export const PLANS = {
   core: { name: 'Core', priceRange: '$49–$79 / store / month' },
@@ -27,6 +19,7 @@ const subscribeSchema = z.object({
 
 export function billingRouter(pool: Pool): Router {
   const router = Router();
+  router.use(hostedBilling(pool));
 
   // GET /api/billing — the published plans (ranges are the hypothesis
   // from the plan doc; the agreed price is set per store at subscribe).
@@ -39,7 +32,7 @@ export function billingRouter(pool: Pool): Router {
         priceRange: PLANS.core.priceRange,
         features: [
           'Ledger inventory + live stock',
-          'Invoice scan (photo in, exact lines out)',
+          'Invoice scan with line review',
           'Price book + promotions',
           'Daily close',
         ],
@@ -80,6 +73,7 @@ export function billingRouter(pool: Pool): Router {
   // reactivates it at the new price.
   router.post('/subscribe', async (req: Request, res: Response, next: NextFunction) => {
     try {
+      if (stripeMode()) { res.status(409).json({error:'Use hosted checkout.'}); return; }
       const body = subscribeSchema.parse(req.body);
       const { rows: storeRows } = await pool.query(
         `SELECT id FROM stores WHERE id = $1::uuid AND company_id = $2::uuid`,

@@ -266,20 +266,106 @@ it("applies promotions to checkout on the server", async () => {
 
 it("blocks a conflicting UPC even on a previously matched draft without changing stock", async () => {
   const draft = await call("/api/invoices/manual", "POST", {
-    storeId: f.ids.store, supplier: "Audit Vendor", invoiceNumber: "MISMATCH",
-    lines: [{ name: "Audit Cola", barcode: "999999999999", qty: 50, unitCostCents: 100 }],
+    storeId: f.ids.store,
+    supplier: "Audit Vendor",
+    invoiceNumber: "MISMATCH",
+    lines: [
+      {
+        name: "Audit Cola",
+        barcode: "999999999999",
+        qty: 50,
+        unitCostCents: 100,
+      },
+    ],
   });
   expect(draft.status).toBe(201);
   const line = draft.data.lines[0];
   expect(line.status).toBe("unmatched");
   expect(line.product_id).toBeNull();
   expect(draft.data.warnings.length).toBeGreaterThan(0);
-  const confirm = () => call("/api/invoices/" + draft.data.id + "/confirm", "POST", { lineIds: [line.id] });
+  const confirm = () =>
+    call("/api/invoices/" + draft.data.id + "/confirm", "POST", {
+      lineIds: [line.id],
+    });
   expect((await confirm()).status).toBe(400);
-  await f.pool.query("UPDATE invoice_lines SET product_id=$1, status='matched' WHERE id=$2", [f.ids.product, line.id]);
+  await f.pool.query(
+    "UPDATE invoice_lines SET product_id=$1, status='matched' WHERE id=$2",
+    [f.ids.product, line.id],
+  );
   const before = await call("/api/products?storeId=" + f.ids.store);
   const result = await confirm();
   expect(result.status).toBe(400);
   expect(result.data.error).toMatch(/barcode/);
-  expect((await call("/api/products?storeId=" + f.ids.store)).data).toEqual(before.data);
+  expect((await call("/api/products?storeId=" + f.ids.store)).data).toEqual(
+    before.data,
+  );
+});
+
+it("keeps checkout store-scoped, uses configured prices and resumes instead of duplicating", async () => {
+  const { vi } = await import("vitest");
+  const original = global.fetch;
+  const storeId = f.ids.store;
+  const post = (action: string, extra = {}) =>
+    call("/api/billing/hosted", "POST", {
+      storeId,
+      action,
+      plan: "core",
+      ...extra,
+    });
+  let completed = false,
+    starts = 0,
+    price = "";
+  vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_fixture");
+  vi.stubEnv("STRIPE_CORE_PRICE_ID", "price_core");
+  vi.stubEnv("STRIPE_PRO_PRICE_ID", "price_pro");
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    if (String(url).startsWith(base)) return original(url, init);
+    if (!String(url).startsWith("https://api.stripe.com/"))
+      throw Error("Unexpected provider");
+    if (String(url).includes("billing_portal"))
+      return Response.json({ url: "https://billing.stripe.com/test" });
+    if (init?.method === "POST") {
+      starts++;
+      price =
+        new URLSearchParams(String(init.body)).get("line_items[0][price]") ??
+        "";
+    }
+    return Response.json({
+      id: "cs_sample",
+      client_reference_id: storeId,
+      livemode: false,
+      status: completed ? "complete" : "open",
+      url: "https://checkout.stripe.com/test",
+      customer: "cus_sample",
+      subscription: completed
+        ? {
+            status: "active",
+            items: { data: [{ price: { id: "price_core" } }] },
+          }
+        : null,
+    });
+  });
+  try {
+    expect(
+      (await post("checkout", { storeId: f.ids.foreignStore })).status,
+    ).toBe(409);
+    expect((await post("checkout", { priceCents: 1 })).data.url).toContain(
+      "checkout.stripe.com",
+    );
+    expect(price).toBe("price_core");
+    expect((await post("checkout")).status).toBe(200);
+    expect(starts).toBe(1);
+    expect((await post("checkout", { plan: "pro" })).status).toBe(409);
+    completed = true;
+    expect((await post("status")).data).toMatchObject({
+      status: "active",
+      manage: true,
+      plan: "core",
+    });
+    expect((await post("checkout")).status).toBe(409);
+    expect((await post("portal")).data.url).toContain("billing.stripe.com");
+  } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  }
 });
