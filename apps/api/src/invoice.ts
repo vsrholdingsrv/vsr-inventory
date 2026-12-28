@@ -188,8 +188,8 @@ export function parseOcrRows(rows: string[]): InvoiceLineInput[] {
       .trim();
     desc = cleanDescription(desc);
     // Vision reads the letter O in a size as the digit 0 ("8.4OZ" →
-    // "8.40Z"). A decimal size ending in 0Z is unmistakably that misread.
-    desc = desc.replace(/(\d\.\d)0(Z)\b/gi, '$1O$2');
+    // "8.40Z"). Handle whole sizes such as 120Z too, without rewriting embedded SKU codes.
+    desc = desc.replace(/\b(\d+(?:\.\d+)?)0(Z)\b/gi, '$1O$2');
     if (!/[A-Za-z]{3,}/.test(desc)) continue;
     // Barcode: a 12-digit token in this line, or the bare line after it.
     const inLineBarcode = line.match(/\b(\d{12})\b/);
