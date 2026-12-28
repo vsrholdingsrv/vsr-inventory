@@ -618,13 +618,13 @@ function fileToBase64(file: Blob): Promise<string> {
  * request stays well under the API's body limit.
  */
 export async function scanInvoice(
-  image: Blob,
+  image: Blob | null,
   storeId?: string,
   ocrText?: string,
   ocrRows?: string[],
 ): Promise<InvoiceDraft> {
   const sid = await defaultStoreId(storeId);
-  const imageBase64 = await fileToBase64(image);
+  const imageBase64 = image ? await fileToBase64(image) : undefined;
   const row = await request<InvoiceDraftRow>('/api/invoices/scan', {
     method: 'POST',
     body: JSON.stringify({ storeId: sid, imageBase64, ocrText, ocrRows }),
