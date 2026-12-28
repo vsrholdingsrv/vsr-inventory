@@ -437,3 +437,11 @@ it('never substitutes a matching name for an unknown barcode or ambiguous pack',
   expect(partial.productId).toBeNull();
   expect(matchInvoiceLines([line], [...CATALOG, { ...CATALOG[1], id: 'other', barcode: '111111111111' }])[0].productId).toBeNull();
 });
+
+it('repairs a whole ounce size read as 120Z without changing the UPC or SKU', () => {
+  const [line] = parseOcrRows(['RB249731 1 24 W PEACH 120Z $58.71 $2.40 $8.00 $0.00 $53.11', '611269002706']);
+  expect(line.name).toContain('12OZ');
+  expect(line.barcode).toBe('611269002706');
+  expect(line.qty).toBe(24);
+  expect(line.unitCostCents).toBe(221);
+});
