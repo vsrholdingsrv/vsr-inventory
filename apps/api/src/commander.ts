@@ -96,16 +96,16 @@ export interface CommanderConnector {
 // match against the seeded catalog. Do not change these UPCs.
 // ---------------------------------------------------------------------------
 export const SIMULATED_PRICE_BOOK: PriceBookItem[] = [
-  // Duplicates of the seeded demo catalog (3) — must be skipped on import.
+  // Duplicates of the seeded demo catalog (4) — must be skipped on import.
   { upc: '049000050103', name: 'Coca-Cola 20oz', category: 'Beverage', costCents: 110, priceCents: 199, active: true },
   { upc: '040000001017', name: 'Snickers Bar 1.86oz', category: 'Snack', costCents: 95, priceCents: 189, active: true },
   { upc: '012000000927', name: 'Pepsi 20oz', category: 'Beverage', costCents: 105, priceCents: 199, active: true },
-  // New items (16) — the only ones an import may add.
+  { upc: '028400090516', name: 'Doritos Nacho Cheese 2.75oz', category: 'Snack', costCents: 135, priceCents: 249, active: true },
+  // New items (15) — the only ones an import may add.
   { upc: '070847811169', name: 'Monster Energy 16oz', category: 'Beverage', costCents: 165, priceCents: 299, active: true },
   { upc: '611269991000', name: 'Red Bull 8.4oz', category: 'Beverage', costCents: 185, priceCents: 329, active: true },
   { upc: '049000028904', name: 'Dasani Water 20oz', category: 'Beverage', costCents: 55, priceCents: 149, active: true },
   { upc: '061300873525', name: 'Arizona Green Tea 23oz', category: 'Beverage', costCents: 85, priceCents: 179, active: true },
-  { upc: '028400642054', name: 'Doritos Nacho Cheese 2.75oz', category: 'Snack', costCents: 135, priceCents: 249, active: true },
   { upc: '028400064107', name: "Lay's Classic 2.625oz", category: 'Snack', costCents: 135, priceCents: 249, active: true },
   { upc: '034000480109', name: "Reese's Peanut Butter Cups 1.5oz", category: 'Snack', costCents: 95, priceCents: 189, active: true },
   { upc: '034000245502', name: 'Kit Kat Bar 1.5oz', category: 'Snack', costCents: 90, priceCents: 179, active: true },

@@ -549,9 +549,7 @@ export default function InvoiceScan() {
           </table>
           <p className="muted">
             Unmatched lines are flagged NO MATCH — ADD OR SKIP: they cannot be
-            confirmed or posted (the checkbox is disabled). Add the product to
-            the catalog first, then re-scan, or leave them unchecked and they
-            will not post.
+            confirmed or posted (the checkbox is disabled). Check the UPC before adding a product. A different barcode cannot be matched by name. Correct the invoice and rescan, or skip the line.
           </p>
           <button className="primary" onClick={() => void handlePost()} disabled={busy}>
             {busy ? 'Posting…' : 'Post confirmed lines only'}

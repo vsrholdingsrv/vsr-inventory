@@ -426,3 +426,14 @@ describe('invoiceWarnings (accuracy checks)', () => {
     expect(invoiceWarnings([line({ unitCostCents: 120 })], catalogById, null)).toEqual([]);
   });
 });
+
+it('never substitutes a matching name for an unknown barcode or ambiguous pack', () => {
+  const line = { name: 'Coca-Cola 20oz', qty: 50, unitCostCents: 110 };
+  const [wrong, exact, partial] = matchInvoiceLines([
+    { ...line, barcode: '999999999999' }, line, { ...line, name: 'Coca-Cola' },
+  ], CATALOG);
+  expect(wrong.productId).toBeNull();
+  expect(exact.productId).toBe('p-coke');
+  expect(partial.productId).toBeNull();
+  expect(matchInvoiceLines([line], [...CATALOG, { ...CATALOG[1], id: 'other', barcode: '111111111111' }])[0].productId).toBeNull();
+});
