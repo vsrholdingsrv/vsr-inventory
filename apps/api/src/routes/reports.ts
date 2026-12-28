@@ -64,9 +64,11 @@ export function reportsRouter(pool: Pool): Router {
           res.status(400).json({ error: 'from must be on or before to' });
           return;
         }
-        // Half-open range [from, to+1day) in the database's timezone-naive
+        // Half-open range [from, to+1day) in the caller's timezone (tz query param, default UTC);
         // comparison against timestamptz — good enough for store reports.
-        const params: unknown[] = [from, to];
+        const tzRaw = typeof req.query.tz === 'string' ? req.query.tz : 'UTC';
+  const tz = Intl.supportedValuesOf('timeZone').includes(tzRaw) ? tzRaw : 'UTC';
+  const params: unknown[] = [from, to];
         // Tenancy: no store named = every store in the user's company.
         const storeClause = storeId
           ? 'AND store_id = $3::uuid'
@@ -75,11 +77,12 @@ export function reportsRouter(pool: Pool): Router {
           ? 'AND m.store_id = $3::uuid'
           : 'AND m.store_id IN (SELECT id FROM stores WHERE company_id = $3::uuid)';
         params.push(storeId ?? user.companyId);
-        const range = `created_at >= $1::date AND created_at < ($2::date + INTERVAL '1 day')`;
+    params.push(tz);
+        const range = `(created_at AT TIME ZONE $4::text) >= $1::date AND (created_at AT TIME ZONE $4::text) < ($2::date + INTERVAL '1 day')`;
         const includeSimulated = req.query.includeSimulated === "true" || req.query.includeSimulated === "1";
     const simPos = includeSimulated ? "" : " AND source <> 'commander-simulated'";
     const simMov = includeSimulated ? "" : " AND COALESCE(m.note, '') NOT LIKE 'Simulated checkout %' AND NOT EXISTS (SELECT 1 FROM pos_transactions pt WHERE pt.source = 'commander-simulated' AND pt.store_id = m.store_id AND m.note = 'POS ' || pt.transaction_id)";
-    const rangeM = `m.created_at >= $1::date AND m.created_at < ($2::date + INTERVAL '1 day')`;
+    const rangeM = `(m.created_at AT TIME ZONE $4::text) >= $1::date AND (m.created_at AT TIME ZONE $4::text) < ($2::date + INTERVAL '1 day')`;
 
         const [revenue, sales, losses, returns, byProduct, inventory] =
           await Promise.all([

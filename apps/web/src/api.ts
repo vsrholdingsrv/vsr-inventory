@@ -1,3 +1,4 @@
+import { resolveProductFromList } from './productMatch';
 /**
  * Typed fetch client for the VSR Inventory backend (apps/api).
  *
@@ -334,28 +335,17 @@ async function defaultStoreId(provided?: string): Promise<string> {
   return stores[0].id;
 }
 
-async function resolveProduct(
+export async function resolveProduct(
   barcode: string,
   storeId?: string,
 ): Promise<{ product: Product; storeId: string }> {
   const sid = await defaultStoreId(storeId);
   const products = await getProducts(sid);
-  const q = barcode.trim().toLowerCase();
-  const product =
-    products.find((p) => p.barcode === barcode.trim()) ??
-    products.find((p) => p.name.toLowerCase() === q) ??
-    (() => {
-      const partial = products.filter((p) => p.name.toLowerCase().includes(q));
-      return partial.length === 1 ? partial[0] : undefined;
-    })();
+  const { product, suggestions } = resolveProductFromList(products, barcode);
   if (!product) {
-    const partial = products
-      .filter((p) => p.name.toLowerCase().includes(q))
-      .slice(0, 5)
-      .map((p) => p.name);
     throw new Error(
-      partial.length > 1
-        ? `More than one match — pick one: ${partial.join(', ')}`
+      suggestions.length
+        ? `No exact match for "${barcode}" - did you mean: ${suggestions.map((x) => x.name).join(', ')}? Pick one by its exact name or scan the barcode.`
         : `No product matching "${barcode}". Type part of the name or scan the barcode.`,
     );
   }
@@ -682,6 +672,10 @@ export async function updateInvoiceLine(
 }
 
 /** Post only the lines the user confirmed. Unconfirmed lines are dropped. */
+export async function deleteInvoiceDraft(id: string): Promise<void> {
+  await request(`/api/invoices/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
 export async function postInvoiceDraft(
   draftId: string,
   lines: InvoiceLine[],
@@ -1460,6 +1454,8 @@ export async function getProfitReport(input: {
   const q = new URLSearchParams({ from: input.from, to: input.to });
   if (input.storeId) q.set('storeId', input.storeId);
   if (input.includeSimulated) q.set('includeSimulated', 'true');
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (tz) q.set('tz', tz);
   return request<ProfitReport>(`/api/reports/profit?${q.toString()}`);
 }
 

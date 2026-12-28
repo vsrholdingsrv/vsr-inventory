@@ -657,7 +657,18 @@ router.patch('/:id/lines/:lineId', requireRowStore(pool, 'invoice_scans', { para
    * lines post 'receive' movements. Unmatched lines cannot be confirmed;
    * confirming zero lines is rejected (400).
    */
-  router.post('/:id/confirm', requireRowStore(pool, 'invoice_scans', { param: 'id' }), async (req: Request, res: Response, next: NextFunction) => {
+  router.delete('/:id', requireRowStore(pool, 'invoice_scans', { param: 'id' }), async (req: Request, res: Response, next: NextFunction) => {
+try {
+if (!isUuid(req.params.id)) { res.status(404).json({ error: 'Invoice draft not found' }); return; }
+const { rows } = await pool.query('SELECT status FROM invoice_scans WHERE id = $1::uuid', [req.params.id]);
+if (rows.length === 0) { res.status(404).json({ error: 'Invoice draft not found' }); return; }
+if (rows[0].status !== 'draft') { res.status(409).json({ error: `Invoice is ${rows[0].status}, not a draft - it cannot be discarded` }); return; }
+await pool.query("DELETE FROM invoice_scans WHERE id = $1::uuid AND status = 'draft'", [req.params.id]);
+res.json({ ok: true, discarded: true });
+} catch (err) { next(err); }
+});
+
+router.post('/:id/confirm', requireRowStore(pool, 'invoice_scans', { param: 'id' }), async (req: Request, res: Response, next: NextFunction) => {
     try {
       if (!isUuid(req.params.id)) {
         res.status(404).json({ error: 'Invoice not found' });

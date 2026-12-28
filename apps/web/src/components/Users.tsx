@@ -232,7 +232,7 @@ export default function Users({ user }: { user: AuthUser }) {
             </button>
           </p>
         )}
-        <table>
+        <div className="table-scroll" tabIndex={0}><p className="table-scroll-hint">Scroll sideways to see all columns</p><table>
           <thead>
             <tr>
               <th>Name</th>
@@ -282,7 +282,7 @@ export default function Users({ user }: { user: AuthUser }) {
               </tr>
             ))}
           </tbody>
-        </table>
+        </table></div>
       </div>
 
       {resetting && (
@@ -420,7 +420,7 @@ export default function Users({ user }: { user: AuthUser }) {
             Create a company and invite its owner — they set their own
             password, then add their stores.
           </p>
-          <table>
+          <div className="table-scroll" tabIndex={0}><p className="table-scroll-hint">Scroll sideways to see all columns</p><table>
             <thead>
               <tr>
                 <th>Company</th>
@@ -439,7 +439,7 @@ export default function Users({ user }: { user: AuthUser }) {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
           <h3>New company</h3>
           <form onSubmit={addCompany}>
             <div className="grid two">

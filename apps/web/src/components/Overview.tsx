@@ -19,6 +19,7 @@ function money(n: number): string {
 export default function Overview({ user, storeName, storeNames, onNavigate, availableTabs }: { user: AuthUser; storeName?: string; storeNames?: string[]; onNavigate?: (tab: string) => void; availableTabs?: string[] }) {
   const seesMoney = user.role !== 'employee';
   const [today, setToday] = useState<ProfitReport | null>(null);
+  const [todayExclSim, setTodayExclSim] = useState<ProfitReport | null>(null);
   const [week, setWeek] = useState<ProfitReport | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
   const [totals, setTotals] = useState<OverviewTotals | null>(null);
@@ -49,13 +50,15 @@ export default function Overview({ user, storeName, storeNames, onNavigate, avai
   // fetch it (the endpoint refuses them anyway).
   useEffect(() => {
     if (!seesMoney) return;
-    const iso = (d: Date) => d.toISOString().slice(0, 10);
+    const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     const to = iso(new Date());
-    getProfitReport({ from: to, to, storeId:activeStore() || undefined }).then(setToday).catch(() => undefined);
+    getProfitReport({ from: to, to, storeId:activeStore() || undefined, includeSimulated: true }).then(setToday).catch(() => undefined);
+    getProfitReport({ from: to, to, storeId:activeStore() || undefined }).then(setTodayExclSim).catch(() => undefined);
     getProfitReport({
       from: iso(new Date(Date.now() - 6 * 24 * 60 * 60 * 1000)),
       storeId:activeStore() || undefined,
       to,
+        includeSimulated: true,
     })
       .then(setWeek)
       .catch(() => undefined);
@@ -100,6 +103,11 @@ export default function Overview({ user, storeName, storeNames, onNavigate, avai
             <span className="muted">
               revenue · ${(today.grossProfitCents / 100).toFixed(2)} gross
               profit · {today.transactions} transactions
+          {todayExclSim && today.transactions > todayExclSim.transactions ? (
+            <span className="muted">Includes simulated Commander/POS sales (simulated data): ${((today.revenueCents - todayExclSim.revenueCents) / 100).toFixed(2)} in {today.transactions - todayExclSim.transactions} transactions. Matches Reports with simulated data included.</span>
+          ) : (
+            <span className="muted">Includes simulated Commander/POS sales (simulated data) when present, matching Reports with simulated data included.</span>
+          )}
             </span>
           </div>
           <div className="card">

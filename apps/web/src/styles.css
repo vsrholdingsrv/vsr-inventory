@@ -193,3 +193,8 @@ nav.tabs.sidebar button { text-align: left; }
 .chart-fill { height: 100%; min-width: 2px; border-radius: 999px; }
 .bar-healthy { background: #0a5f52; } .bar-low { background: #d97706; } .bar-out { background: #b91c1c; }
 .alerts-list { margin: 0; padding-left: 20px; } .alert-out { color: #b91c1c; font-weight: 600; } .alert-low { color: #92400e; }
+
+.table-scroll { overflow-x: auto; max-width: 100%; -webkit-overflow-scrolling: touch; scrollbar-gutter: stable; }
+.table-scroll table { min-width: 720px; }
+.table-scroll-hint { display: none; color: #555; font-size: 0.85rem; margin: 0.25rem 0; }
+@media (max-width: 900px) { .table-scroll-hint { display: block; } }

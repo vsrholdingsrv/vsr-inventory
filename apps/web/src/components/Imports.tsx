@@ -136,6 +136,7 @@ export default function Imports({ user }: { user: AuthUser }) {
           are listed with reasons, and the same file can never be
           imported twice for a store.
         </p>
+<p className="muted">Overlap protection: imports whose dates or transaction IDs overlap an earlier import for the same store are blocked (in addition to duplicate-file rejection), so overlapping exports cannot double-count sales.</p>
         <div className="grid two">
           <div className="field">
             <label htmlFor="import-store">Store</label>
@@ -178,7 +179,7 @@ export default function Imports({ user }: { user: AuthUser }) {
         <div className="card">
           <h3 style={{ marginTop: 0 }}>Preview — {filename}</h3>
           {preview.fatal && <p className="error">{preview.fatal}</p>}
-          {preview.overlap && <p className="error">{preview.overlap.message}</p>} {preview.duplicateFile && (
+          {preview.overlap && <p className="error" role="alert"><strong>Overlap protection blocked this import:</strong> {preview.overlap.message} Confirm is disabled - nothing was imported. Export a non-overlapping date range for this store and try again.</p>} {preview.duplicateFile && (
             <p className="error">
               This exact file was already imported for this store (
               {preview.duplicateFile.filename},{' '}

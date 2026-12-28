@@ -3,7 +3,7 @@ import { createWorker, PSM } from 'tesseract.js';
 import {
   createManualInvoice,
   getSampleInvoice,
-  postInvoiceDraft,
+  postInvoiceDraft, deleteInvoiceDraft,
   scanInvoice,
   scanInvoiceText,
   type InvoiceDraft,
@@ -275,6 +275,14 @@ export default function InvoiceScan() {
     );
   }
 
+  async function discardDraft() {
+if (!draft || busy) return;
+if (!window.confirm('Discard this invoice draft? It will be deleted and will not post any stock or costs.')) return;
+setBusy(true); setError(null);
+try { await deleteInvoiceDraft(draft.id); setDraft(null); setMessage('Draft discarded - nothing was posted.'); }
+catch (e) { setError(e instanceof Error ? e.message : 'Could not discard draft'); }
+finally { setBusy(false); }
+  }
   async function handlePost() {
     if (!draft) return;
     const confirmed = draft.lines.filter((l) => l.confirmed);
@@ -566,7 +574,8 @@ export default function InvoiceScan() {
             Unmatched lines are flagged NO MATCH — ADD OR SKIP: they cannot be
             confirmed or posted (the checkbox is disabled). Check the UPC before adding a product. A different barcode cannot be matched by name. Correct the invoice and rescan, or skip the line.
           </p>
-          <button className="primary" onClick={() => void handlePost()} disabled={busy}>
+          <button type="button" className="danger" onClick={() => void discardDraft()} disabled={busy}>Discard draft</button>
+<button className="primary" onClick={() => void handlePost()} disabled={busy}>
             {busy ? 'Posting…' : 'Post confirmed lines only'}
           </button>
         </div>

@@ -71,7 +71,7 @@ export default function PriceBook() {
         ) : products.length === 0 ? (
           <p className="muted">No products stocked yet.</p>
         ) : (
-          <table>
+          <div className="table-scroll" tabIndex={0}><p className="table-scroll-hint">Scroll sideways to see all columns</p><table>
             <thead>
               <tr>
                 <th>Product</th>
@@ -101,7 +101,7 @@ export default function PriceBook() {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
         )}
         <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
           <button className="primary" onClick={() => void push()} disabled={busy}>
