@@ -31,6 +31,29 @@ export function savingsMatch(row: string) {
   return row.match(/\b([A-Z0-9+]+)\s+(?:[~_|:]+\s*)?(\d+\.\d\d)\s*-\s*N/i);
 }
 
+// Resolve a damaged extension only when independent columns agree.
+// A trailing flag next to CASE may have been read as an extra digit.
+export function reconcileCase(row: string, extension: string) {
+  const fields = row.match(
+    /^(\d+)\s+.*?\s(\d{1,3})\s*\/\s*\d+\s*ct\b.*?\$(\d+\.?\d*)\D+[S$](\d+\.?\d*)\b/i,
+  );
+  if (!fields) return '';
+  const [, shipped, pack, raw, unit] = fields;
+  const visible = extension.replace(/\D/g, '');
+  if (+pack < 2 || +shipped < 1 || visible.length < 3) return '';
+  const digits = raw.replace('.', '');
+  const candidates = [digits, digits.slice(0, -1)].filter(
+    (c) =>
+      c.length >= 3 &&
+      Math.round(+c / +pack) === Number(unit.replace('.', '')) &&
+      (String(+c * +shipped) === visible ||
+        String(+c * +shipped).replace(/(\d)\1/, '$1') === visible),
+  );
+  return candidates.length === 1
+    ? ((+candidates[0] * +shipped) / 100).toFixed(2)
+    : '';
+}
+
 export function parseException(
   text: string,
   codes: string[] = [],
@@ -222,7 +245,10 @@ export async function tableReview(
           (a) => Math.abs(a.y - top - (i + 0.5) * pitch) < pitch * 0.42,
         )?.price;
         const readPrice = (s: string) => s.match(/(\d+\.\d{2})\s*$/)?.[1];
-        const primary = readPrice(tail) || readPrice(column ?? '');
+        const primary =
+          reconcileCase(l, column ?? '') ||
+          readPrice(tail) ||
+          readPrice(column ?? '');
         const alternate = readPrice(l);
         const total =
           primary && +q && Math.round(+primary * 100) % +q === 0

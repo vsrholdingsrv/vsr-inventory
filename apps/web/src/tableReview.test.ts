@@ -3,7 +3,15 @@ import {
   parseException,
   validCode,
   savingsMatch,
+  reconcileCase,
 } from './components/tableReview';
+
+it('checks case, unit, pack and visible total digits together', () => {
+  const line = '3 Test item 12 / 1ct 123456 bars, $9994) S083 $128 $9';
+  expect(reconcileCase(line, '$297')).toBe('29.97');
+  expect(reconcileCase(line, '$287')).toBe('');
+  expect(reconcileCase(line.replace('083', '081'), '$297')).toBe('');
+});
 
 it('ignores stray marks between a savings item and its credit', () => {
   expect(savingsMatch('3 INST SV SAMPLE ~~ 2.20-N')?.slice(1)).toEqual([
