@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { tableReview, validCode, type Review, type ReviewItem } from './tableReview';
 import { createWorker, PSM } from 'tesseract.js';
 import {
   createManualInvoice,
@@ -143,7 +144,9 @@ export default function InvoiceScan() {
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmingDiscard, setConfirmingDiscard] = useState(false);
-  const [cloudRead, setCloudRead] = useState(true); // cloud ON by default; uncheck for on-device only
+  const [cloudRead, setCloudRead] = useState(false);
+  const [review,setReview]=useState<Review|null>(null);
+  const [verified,setVerified]=useState(false);
   const [ocrStatus, setOcrStatus] = useState<string | null>(null);
   const [ocrText, setOcrText] = useState<string | null>(null);
   const [showManual, setShowManual] = useState(false);
@@ -171,16 +174,24 @@ export default function InvoiceScan() {
   const [manualSupplier, setManualSupplier] = useState('');
   const [manualInvoiceNo, setManualInvoiceNo] = useState('');
   const [manualLines, setManualLines] = useState<
-    { name: string; barcode?: string; qty: string; cost: string }[]
+    ReviewItem[]
   >([{ name: '', qty: '', cost: '' }]);
+  const reviewCents = manualLines.reduce((sum, l) => sum + Number(l.qty) *
+    (Math.round(Number(l.cost)*100) - Math.round(Number(l.discount || 0)*100)), 0);
+  const incomplete = manualLines.some(l => !l.qty || (+l.qty > 0 && !l.cost));
 
   async function handleManual() {
+    if(review && (!verified || manualLines.some(l=>!l.name.trim() || !/^\d+$/.test(l.qty) ||
+      (+l.qty>0 && (!/^\d+(\.\d{1,2})?$/.test(l.cost) || (l.discount && (!/^\d+(\.\d{1,2})?$/.test(l.discount)||+l.discount>+l.cost)) ||
+      (l.barcode && !validCode(l.barcode))))))){
+      setError('Verify all rows, quantities, UPCs and costs. Use zero quantity to skip a row.');return;
+    }
     const lines = manualLines
       .filter((l) => l.name.trim() && Number(l.qty) > 0)
       .map((l) => ({
-        name: l.name.trim(), barcode: l.barcode?.trim() || undefined,
+        name: l.name.trim(), barcode: (review ? l.barcode?.trim().replace(/^0{1,2}(?=\d{12}$)/,'') : l.barcode?.trim()) || undefined,
         qty: Number(l.qty),
-        unitCostCents: Math.round(Number(l.cost || 0) * 100),
+        unitCostCents: Math.round(Number(l.cost || 0) * 100)-Math.round(Number(l.discount||0)*100),
       }));
     if (lines.some(l => l.barcode && !/^\d{12}$/.test(l.barcode))) {
       setError('Enter a 12-digit UPC or leave it blank for exact name matching.');
@@ -200,6 +211,8 @@ export default function InvoiceScan() {
     try {
       setDraft(await createManualInvoice(manualSupplier.trim(), manualInvoiceNo.trim(), lines));
       setMessage('Manual draft created — review each line before posting.');
+      setReview(null);
+      setManualLines([{name:'',qty:'',cost:''}]);
       setShowManual(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not create the manual draft.');
@@ -224,6 +237,10 @@ export default function InvoiceScan() {
     setError(null);
     setMessage(null);
     setOcrText(null);
+    setVerified(false);
+    setShowManual(false);
+    setReview(null);
+    setManualLines([{name:'',qty:'',cost:''}]);
     let worker: Awaited<ReturnType<typeof createWorker>> | null = null;
     try {
       setOcrStatus('Cleaning up the photo…');
@@ -248,6 +265,14 @@ export default function InvoiceScan() {
       // reader's line order (which splits one row across several lines).
       const { data } = await worker.recognize(clean.blob, {}, { text: true, tsv: true });
       text = data.text ?? '';
+      if(!cloudRead){
+        const result=await tableReview(file,worker,text,ocrQualityScore(text)<0.35);
+        if(result){
+          setReview(result);setManualSupplier(result.supplier);setManualInvoiceNo('');
+          setManualLines(result.items.length?result.items:[{name:'',qty:'',cost:''}]);
+          setOcrText(result.text);setShowManual(true);return;
+        }
+      }
       // On ruled case tables a single block can read grid lines as digits.
       // Retry locally with automatic segmentation, retaining the first pass
       // as positioned rows so the API can choose the stronger validated set.
@@ -278,7 +303,8 @@ export default function InvoiceScan() {
             }
           }
         }
-} catch {
+} catch (error) {
+        if(!cloudRead)throw error;
         // The server can still read the cleaned image when the browser worker fails.
         setOcrStatus('Trying the server reader…');
       }
@@ -436,12 +462,20 @@ finally { setBusy(false); }
           </div>
         )}
         {showManual && (
-          <div style={{ marginTop: 12, borderTop: '1px solid #ddd', paddingTop: 12 }}>
-            <p className="muted">
+          <div onChange={()=>setVerified(false)} style={{ marginTop: 12, borderTop: '1px solid #ddd', paddingTop: 12 }}>
+            {review ? <>
+              <h3>Check the photo before creating a draft</h3>
+              <p>{review.notes}</p>
+              <p>{manualLines.length} rows · {incomplete ? 'Missing quantities or prices' :
+                <>Net after discounts ${(reviewCents/100).toFixed(2)}</>}</p>
+              {review.total && reviewCents !== Math.round(+review.total*100) &&
+                <p className="error">The subtotal scan disagrees with the rows. Compare the calculated net to the printed receipt.</p>}
+              <p>Product · UPC · quantity · cost each ($) · discount each ($). Check all fields against the original.</p>
+            </> : <p className="muted">
               Use this when the photo cannot be read. Type the lines from the
               invoice — they become a draft, same as a scan, and nothing posts
               until you confirm each line.
-            </p>
+            </p>}
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
               <input
                 type="text"
@@ -499,16 +533,20 @@ finally { setBusy(false); }
                   }
                   style={{ width: 110 }}
                 />
+                {review && <input type="number" min={0} step={0.01} aria-label="Discount each" placeholder="Discount $" style={{width:110}}
+                  value={l.discount??''} onChange={e=>setManualLines(rows=>rows.map((r,i)=>idx===i?{...r,discount:e.target.value}:r))}/>}
+                <button onClick={()=>{setVerified(false);setManualLines(rows=>rows.filter((_,i)=>i!==idx));}}>Remove</button>
               </div>
             ))}
+            {review && <label><input type="checkbox" checked={verified} onChange={e=>{e.stopPropagation();setVerified(e.target.checked);}}/> I checked all items, units, UPCs, discounts and prices against the original.</label>}
             <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
               <button
                 className="secondary"
-                onClick={() => setManualLines((rows) => [...rows, { name: '', qty: '', cost: '' }])}
+                onClick={() => {setVerified(false);setManualLines((rows) => [...rows, { name: '', qty: '', cost: '' }]);}}
               >
                 + Add line
               </button>
-              <button className="primary" onClick={() => void handleManual()} disabled={busy}>
+              <button className="primary" onClick={() => void handleManual()} disabled={busy || (!!review && !verified)}>
                 Create draft from these lines
               </button>
             </div>

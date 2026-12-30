@@ -1,0 +1,340 @@
+import type { Worker } from 'tesseract.js';
+
+export type ReviewItem = {
+  name: string;
+  qty: string;
+  cost: string;
+  barcode?: string;
+  discount?: string;
+};
+export type Review = {
+  supplier: string;
+  items: ReviewItem[];
+  notes: string;
+  text: string;
+  total?: string;
+};
+
+export function validCode(code: string) {
+  return (
+    /^(?:\d{12,14})$/.test(code) &&
+    !/^0+$/.test(code) &&
+    [...code]
+      .reverse()
+      .reduce((s, d, i) => s + Number(d) * (i % 2 ? 3 : 1), 0) %
+      10 ===
+      0
+  );
+}
+
+export function parseException(
+  text: string,
+  codes: string[] = [],
+): ReviewItem[] {
+  let index = 0;
+  return text.split('\n').flatMap((line) => {
+    const m = line
+      .replace(/\[\]|\[}|\[\}/g, '0')
+      .match(
+        /^(.+?)\s+(\d{12,14})\s+(\d+|[A-Za-z]{1,2})\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+\d{6,}/,
+      );
+    if (!m) return [];
+    const [, name, code, expected, short, received, damaged, expired, net] = m;
+    const checked = codes[index++];
+    const barcode =
+      checked && checked.replace(/^0+/, '') === code.replace(/^0+/, '')
+        ? checked
+        : code;
+    const ok =
+      (!Number.isFinite(+expected) || +expected - +short === +received) &&
+      +received - +damaged - +expired === +net;
+    return [
+      {
+        name,
+        barcode: validCode(barcode) ? barcode : '',
+        qty: ok ? net : '',
+        cost: '',
+      },
+    ];
+  });
+}
+
+// Keep the original image local. Detect the table before applying a layout.
+// Read price columns separately so the barcode bars cannot become prices.
+export async function tableReview(
+  file: Blob,
+  worker: Worker,
+  initial: string,
+  poor: boolean,
+): Promise<Review | null> {
+  const united = /UNIT\s+UPC.*CASE.*SRP/i.test(initial);
+  const sams = /sam['’]?s\s*club/i.test(initial);
+  if (!united && !sams && !poor && !/final exception/i.test(initial))
+    return null;
+  const img = await createImageBitmap(file);
+  const canvas = document.createElement('canvas');
+  let W = 0,
+    H = 0,
+    k = 1;
+  const ctx = canvas.getContext('2d')!;
+  function draw(deg: number) {
+    const sideways = Math.abs(deg) > 45;
+    W = sideways ? img.height : img.width;
+    H = sideways ? img.width : img.height;
+    k = Math.min(3, 3200 / Math.max(W, H));
+    canvas.width = Math.round(W * k);
+    canvas.height = Math.round(H * k);
+    ctx.setTransform(1, 0, 0, 1, canvas.width / 2, canvas.height / 2);
+    ctx.rotate((deg * Math.PI) / 180);
+    ctx.scale(k, k);
+    ctx.drawImage(img, -img.width / 2, -img.height / 2);
+  }
+  let words: string[][] = [];
+  async function read(x = 0, y = 0, width = W, height = H) {
+    const left = Math.max(0, Math.round(x * k)),
+      top = Math.max(0, Math.round(y * k));
+    const blob = await new Promise<Blob>((res, rej) =>
+      canvas.toBlob((b) => (b ? res(b) : rej(new Error('Image unavailable')))),
+    );
+    const { data } = await worker.recognize(
+      blob,
+      {
+        rectangle: {
+          left,
+          top,
+          width: Math.min(canvas.width - left, Math.round(width * k)),
+          height: Math.min(canvas.height - top, Math.round(height * k)),
+        },
+      },
+      { text: true, tsv: true },
+    );
+    words = (data.tsv ?? '')
+      .split('\n')
+      .map((l) => l.split('\t'))
+      .filter((a) => a[0] === '5');
+    return data.text.trim();
+  }
+  try {
+    if (united) {
+      draw(0);
+      const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      let top = 0,
+        last = 0;
+      for (let y = 0; y < H; y++) {
+        let red = 0,
+          bars = 0;
+        for (let x = 0; x < W; x++) {
+          const j = 4 * (Math.floor(y * k) * canvas.width + Math.floor(x * k));
+          if (pixels[j] > 115 && pixels[j] > 1.6 * pixels[j + 1]) red++;
+          if (x >= W * 0.52 && x < W * 0.625 && pixels[j + 1] < 125) bars++;
+        }
+        if (red > W * 0.65 && !last) top = y + 1;
+        else if (top && y > top + 2 && bars >= W * 0.02) {
+          if (last && y - last > W * 0.09) break;
+          last = y;
+        }
+      }
+      if (!top || last <= top) return null;
+      const height = Math.min(H - top, last - top + Math.round(W * 0.02));
+      const text = await read(W * 0.009, top + 1, W * 0.99, height - 1);
+      const names = await read(W * 0.08, top, W * 0.36, height);
+      const lines = text.split('\n').filter((l) => /[a-z]{3}/i.test(l));
+      const desc = names.split('\n').filter((s) => /[a-z]{3}/i.test(s));
+      await read(W * 0.92, top, W * 0.08, height);
+      const amounts = words
+        .filter((a) => /\d/.test(a[11]))
+        .map((a) => ({ y: (+a[7] + +a[9] / 2) / k, price: a[11] }));
+      if (!lines.length) return null;
+      const finalPrice = await read(
+        W * 0.915,
+        top + height - (height / lines.length) * 1.23,
+        W * 0.085,
+        (height / lines.length) * 1.23,
+      );
+      const items = lines.map((l, i) => {
+        const zero = lines.findIndex((r) => /^\[/.test(r) && !r.includes('$'));
+        const q =
+          i === zero
+            ? '0'
+            : /^[S§]\s/.test(l)
+              ? '5'
+              : (l.match(/^\W*(\d{1,3})\b/)?.[1] ?? '');
+        const name =
+          desc.length === lines.length
+            ? desc[i]
+            : l.replace(/^\W*\d+\s*/, '').split(/\s+\d{5,}|\$/)[0];
+        const tail = i === lines.length - 1 ? finalPrice : '';
+        const pitch = height / lines.length;
+        const column = amounts.find(
+          (a) => Math.abs(a.y - top - (i + 0.5) * pitch) < pitch * 0.42,
+        )?.price;
+        const readPrice = (s: string) => s.match(/(\d+\.\d{2})\s*$/)?.[1];
+        const primary = readPrice(tail) || readPrice(column ?? '');
+        const alternate = readPrice(l);
+        const total =
+          primary && +q && Math.round(+primary * 100) % +q === 0
+            ? primary
+            : alternate;
+        const cents = total ? Math.round(Number(total) * 100) : 0;
+        const barcode = l.match(/\b\d{12}\b/)?.[0] ?? '';
+        return {
+          name,
+          qty: q,
+          cost:
+            q && +q && cents && cents % +q === 0
+              ? (cents / +q / 100).toFixed(2)
+              : '',
+          barcode: validCode(barcode) ? barcode : '',
+        };
+      });
+      return {
+        items,
+        supplier: 'United Custom Distribution',
+        text:
+          text + '\n' + names + '\n' + amounts.map((a) => a.price).join('\n'),
+        notes:
+          'Partial page. Verify shipped packs against CASE and TOTAL. Convert packs to individual units and costs before receiving a unit UPC. Zero shipments are excluded.',
+      };
+    }
+    if (sams) {
+      draw(-1);
+      const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      // Locate the dense block following the receipt heading.
+      const bands: number[] = [];
+      let start = -1;
+      for (let y = 0; y < H; y++) {
+        let dark = 0;
+        for (let x = Math.floor(W * 0.32) + 1; x < W * 0.65; x++) {
+          const j = 4 * (Math.floor(y * k) * canvas.width + Math.floor(x * k));
+          if (pixels[j + 1] < 110 && pixels[j + 3]) dark++;
+        }
+        if (dark > W * 0.015) {
+          if (start < 0) start = y;
+        } else if (start >= 0) {
+          if (y - start >= H * 0.0025) bands.push(start);
+          start = -1;
+        }
+      }
+      const first = bands.findIndex(
+        (b, i) =>
+          i > 0 && b - bands[i - 1] > H * 0.016 && bands[i + 4] - b < H * 0.05,
+      );
+      if (first < 0) return null;
+      const top = bands[first] - Math.round(H * 0.008);
+      const end =
+        bands
+          .slice(first + 1)
+          .find((b, i) => b - bands[first + i] > H * 0.065) ?? H;
+      const height = Math.min(H - top, end - top - Math.round(H * 0.013));
+      const text = await read(W * 0.294, top, W * 0.387, height);
+      const rows = text
+        .split('\n')
+        .filter((l) => /^[^\d]{0,4}\d{5,}\s/.test(l));
+      const items: ReviewItem[] = rows.map((l) => ({
+        name: l
+          .replace(/^[^\d]{0,4}\d{5,}\s+/, '')
+          .replace(/\s+\d+[.,]\d\d\s*[^0-9]*$/, ''),
+        qty: '1',
+        cost: l.match(/(\d+\.\d\d)\s*[^0-9]*$/)?.[1] ?? '',
+      }));
+      const savings = await read(
+        W * 0.31,
+        top + height * 0.798,
+        W * 0.371,
+        height * 0.16,
+      );
+      await read(W * 0.556, top, W * 0.086, height);
+      const prices = words.filter((a) => /^\d+\.\d{2}$/.test(a[11]));
+      if (
+        prices.length >= items.length &&
+        prices
+          .slice(0, items.length)
+          .every(
+            (word, i) =>
+              !i || Math.abs(+word[7] - +prices[i - 1][7]) <= +word[9] * 1.6,
+          )
+      )
+        items.forEach((item, i) => {
+          const word = prices[i];
+          const box = word.slice(6, 10).map(Number);
+          // Do not shift the remaining prices after a missed line.
+
+          item.cost = word[11].replace(/6/g, (_, j) =>
+            flatTop(pixels, canvas.width, box, word[11].length, j) > 0.65
+              ? '5'
+              : '6',
+          );
+        });
+      const discounts = savings
+        .split('\n')
+        .filter((l) => /\d+\.\d\d\s*-\s*N/i.test(l));
+      for (const row of discounts) {
+        const m = row.match(/(\S+)\s+(\d+\.\d\d)\s*-\s*N/i);
+        if (!m) continue;
+        const norm = (s: string) => s.replace(/B/g, '8').replace(/O/g, '0');
+        const matches = items.filter((item) => norm(item.name) === norm(m[1]));
+        if (matches.length && Math.round(+m[2] * 100) % matches.length === 0)
+          for (const item of matches)
+            item.discount = (+m[2] / matches.length).toFixed(2);
+      }
+      return {
+        supplier: "Sam's Club",
+        items,
+        text: text + '\n' + savings,
+        notes:
+          'Repeated purchases are separate. Verify each discount against the receipt. Item numbers and payment barcodes are not UPCs. Savings rows: ' +
+          discounts.join(' / '),
+        total: text.match(/SUBTOTAL\s+([\d,]+\.\d{2})/i)?.[1].replace(/,/g, ''),
+      };
+    }
+    for (const angle of /final exception/i.test(initial)
+      ? [0]
+      : [-93, 87, -90, 90]) {
+      draw(angle);
+      const header = await read();
+      if (!/final exception|shortage.*check|net rece[iIl]ved/i.test(header))
+        continue;
+      const text = await read(W * 0.073, H * 0.276, W * 0.662, H * 0.113);
+      await worker.setParameters({ tessedit_char_whitelist: '0123456789' });
+      const codes = await read(W * 0.278, H * 0.302, W * 0.083, H * 0.086);
+      await worker.setParameters({ tessedit_char_whitelist: '' });
+      const items = parseException(text, codes.split(/\s+/));
+      if (!items.length) items.push(...parseException(header));
+      return {
+        supplier: '7-Eleven',
+        items,
+        text: header + '\n' + text,
+        notes:
+          'Net received only. Zero receipts are excluded. No prices are printed. Enter verified costs and check UPCs before creating a draft.',
+      };
+    }
+    return null;
+  } finally {
+    img.close?.();
+  }
+}
+
+function flatTop(
+  p: Uint8ClampedArray,
+  stride: number,
+  box: number[],
+  n: number,
+  index: number,
+) {
+  const [x, y, w, h] = box;
+  // Monospaced prices. Identify the horizontal cap of a 5 versus the sloping top of a 6.
+  const pitch = h * 0.665;
+  const left = x + pitch * index;
+  const width = Math.min(pitch * 0.92, w / n);
+  let longest = 0;
+  for (let r = 0; r < h * 0.3; r++) {
+    let run = 0;
+    for (let u = 0; u < width; u++) {
+      const j = 4 * ((y + r) * stride + Math.round(left + u));
+      if (p[j + 1] < 98) run++;
+      else run = 0;
+      longest = Math.max(longest, run);
+    }
+  }
+  return longest / width;
+}

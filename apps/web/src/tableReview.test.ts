@@ -1,0 +1,26 @@
+import { expect, it } from 'vitest';
+import { parseException, validCode } from './components/tableReview';
+
+it('checks product code lengths, leading zeros and check digits', () => {
+  expect(validCode('00036000291452')).toBe(true);
+  expect(validCode('036000291453')).toBe(false);
+  expect(validCode('000000000000')).toBe(false);
+  expect(validCode('123456')).toBe(false);
+});
+
+it('reads net after shortages and damage without inventing prices', () => {
+  const items = parseException(
+    'Fruit cup 036000291452 5 1 4 1 0 3 12345678\nSnack box 036000291453 1 1 0 0 0 0 12345678',
+    ['00036000291452'],
+  );
+  expect(items).toEqual([
+    { name: 'Fruit cup', qty: '3', barcode: '00036000291452', cost: '' },
+    { name: 'Snack box', qty: '0', barcode: '', cost: '' },
+  ]);
+});
+
+it('requires manual correction of conflicting quantities', () => {
+  expect(parseException('Milk 036000291452 4 1 4 0 0 4 12345678')[0].qty).toBe(
+    '',
+  );
+});
