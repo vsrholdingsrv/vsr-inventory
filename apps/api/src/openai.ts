@@ -65,7 +65,8 @@ const SYSTEM_PROMPT = `You read supplier invoices from photos and return the exa
 Return ONLY a JSON object with this shape:
 {
   "supplier": "company name at the top of the invoice, or null",
-  "invoiceNumber": "the invoice number, or null",
+  "invoiceNumber": "the invoice number (must contain a digit; if unsure null), or null",
+  "invoiceDate": "invoice date as YYYY-MM-DD, or null",
   "lines": [
     {
       "code": "item code like RB1718, or null",
@@ -86,6 +87,7 @@ Rules:
 - "units" is the total units column. If the invoice shows cases and units, use the units number.
 - "unitCost" is line total divided by units. Work it out from the printed total, do not estimate from the price column.
 - Include every item line, even if one field on it is unreadable.
+- Skip subtotal/grand total/cases/pallets lines, savings summaries (per-item INST SV lines are negative), headers, and any handwriting. Never emit the same item twice.
 - Skip the totals block, headers, and any handwriting — those are not lines.
 - If the photo is not an invoice at all, return {"supplier": null, "invoiceNumber": null, "lines": [], "totals": {"unitsDelivered": null, "invoiceTotal": null}}.`;
 

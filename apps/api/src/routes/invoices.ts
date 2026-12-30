@@ -4,8 +4,10 @@ import { z } from 'zod';
 import { readInvoiceWithVision } from '../vision';
 import { readInvoiceWithOpenAi } from '../openai';
 import {
+  cleanInvoiceLines,
   confirmLines,
   createDraft,
+  extractInvoiceDate,
   extractInvoiceHeader,
   InvoiceDraft,
   invoiceWarnings,
@@ -13,6 +15,7 @@ import {
   type DuplicateInvoice,
   type MatchedInvoiceLine,
   parseOcrRows,
+  plausibleInvoiceNumber,
   reconcileInvoice,
   SampleInvoiceProvider,
   TextOcrProvider,
@@ -128,7 +131,7 @@ export function invoicesRouter(pool: Pool): Router {
         `SELECT id, name, barcode, cost_cents FROM products WHERE company_id = $1::uuid`,
         [req.user?.companyId],
       );
-      const matched = matchInvoiceLines(extracted.lines, catalog);
+    const matched = matchInvoiceLines(extracted.lines, catalog);
       const draft = await withTransaction(async (client) => {
         const { rows: scans } = await client.query(
           `INSERT INTO invoice_scans (store_id, supplier, invoice_number, status, raw)
@@ -417,6 +420,9 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
         `SELECT id, name, barcode, cost_cents FROM products WHERE company_id = $1::uuid`,
         [req.user?.companyId],
       );
+      extracted.lines = cleanInvoiceLines(extracted.lines, { invoiceTotalCents: extracted.totalCents });
+      extracted.invoiceNumber = plausibleInvoiceNumber(extracted.invoiceNumber) || '';
+      extracted.invoiceDate = extractInvoiceDate(extracted.invoiceDate) || extractInvoiceDate(reconText) || undefined;
       const matched = matchInvoiceLines(extracted.lines, catalog);
 
       const draft = await withTransaction(async (client) => {
@@ -539,6 +545,9 @@ router.post('/text', async (req: Request, res: Response, next: NextFunction) => 
       `SELECT id, name, barcode, cost_cents FROM products WHERE company_id = $1::uuid`,
         [req.user?.companyId],
     );
+    extracted.lines = cleanInvoiceLines(extracted.lines, { invoiceTotalCents: extracted.totalCents });
+    extracted.invoiceNumber = plausibleInvoiceNumber(extracted.invoiceNumber) || '';
+    extracted.invoiceDate = extractInvoiceDate(extracted.invoiceDate) || extractInvoiceDate(body.text) || undefined;
     const matched = matchInvoiceLines(extracted.lines, catalog);
     const draft = await withTransaction(async (client) => {
       const { rows: scans } = await client.query(

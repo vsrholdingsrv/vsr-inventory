@@ -280,7 +280,9 @@ interface RowContext { exceptionMode: boolean }
 
 function parseRow(rawLine: string, ctx: RowContext): InvoiceLineInput | null {
   const line = rawLine.replace(/\s+/g, ' ').trim();
-  if (!line || SKIP_LINE_RE.test(line)) return null;
+  if (SKIP_LINE_RE.test(line)) return null;
+  if (SUMMARY_NAME_RE.test(line) || SAVINGS_SUMMARY_RE.test(line)) return null;
+  if (ctx.exceptionMode) { const ex = parseExceptionRow(line); if (ex) return ex; if (HEADER_GARBAGE_RE.test(line)) return null; }
   const barcode = line.match(BARCODE_RE)?.[1];
   const moneyMatches = [...line.matchAll(MONEY_RE)];
   const moneys = moneyMatches.map((m) => moneyToCents(m[0]));
@@ -350,7 +352,7 @@ function parseRow(rawLine: string, ctx: RowContext): InvoiceLineInput | null {
   } else {
     const total = moneys[moneys.length - 1];
     const first = moneys[0];
-    if (qty > 1 && Math.abs(first * qty - total) <= Math.max(2, total * 0.02)) {
+    if (qty > 1 && Math.abs(first - total) <= 1) { qty = 1; unitCostCents = first; } else if (qty > 1 && Math.abs(first * qty - total) <= Math.max(2, total * 0.02)) {
       unitCostCents = first; // qty cost ... total reconciles
     } else if (qty > 1 && first >= total) {
       unitCostCents = Math.round(total / qty);
@@ -387,7 +389,7 @@ function parseGenericRows(rows: string[]): InvoiceLineInput[] {
     const parsed = parseRow(row, ctx);
     if (parsed) lines.push(parsed);
   }
-  return dedupeInvoiceLines(lines);
+  return cleanInvoiceLines(lines);
 }
 
 const KNOWN_SUPPLIERS: Array<[RegExp, string]> = [
@@ -427,13 +429,17 @@ function extractInvoiceNumber(text: string): string | undefined {
     /(?:invoice|inv)\s*#\s*([A-Za-z0-9][A-Za-z0-9-]{2,})/i,
   ];
   for (const re of patterns) {
-    const m = text.match(re);
-    if (m && !/^\d{1,2}[/-]\d{1,2}/.test(m[1]) && !/^(date|total|page)$/i.test(m[1])) return m[1];
+    for (const m of text.matchAll(new RegExp(re.source, 'gi'))) {
+      const v = plausibleInvoiceNumber(m[1]);
+      if (v) return v;
+    }
   }
   return undefined;
 }
 
 function extractDate(text: string): string | undefined {
+  const tolerant = extractInvoiceDate(text);
+  if (tolerant) return tolerant;
   const iso = text.match(/\b(20\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b/);
   if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
   const slash = text.match(/\b(0?[1-9]|1[0-2])[/-](0?[1-9]|[12]\d|3[01])[/-](\d{2}|20\d{2})\b/);
@@ -561,6 +567,7 @@ export function parseOcrText(text: string): ExtractedInvoice {
       logical.push(line);
       continue;
     }
+    if (/\bnet\s*\d/i.test(line) || /\b[0-9OIl]{10,14}\b/.test(line)) { flush(); logical.push(line); continue; }
     if (SKIP.test(line) || /invoice/i.test(line) || /distribution|company/i.test(line)) {
       flush();
       logical.push(line);
@@ -581,7 +588,8 @@ export function parseOcrText(text: string): ExtractedInvoice {
       'No invoice lines could be read from this photo. Try a closer, well-lit shot of the full invoice, or enter the lines manually.',
     );
   }
-  return { ...extractInvoiceHeader(text), lines };
+  const header = extractInvoiceHeader(text);
+  return { ...header, lines: cleanInvoiceLines(lines, { invoiceTotalCents: header.totalCents }) };
 }
 
 export interface Reconciliation {
@@ -886,4 +894,175 @@ export function invoiceWarnings(
   }
 
   return warnings;
+}
+
+// --- Dec 29 live-retest cleanup (applies to EVERY reader: vision rows,
+// raw OCR text, and AI-structured lines, which previously bypassed it) ---
+
+export function plausibleInvoiceNumber(v: string | null | undefined): string {
+  const s = String(v ?? '').trim().replace(/^[#:\s]+/, '').replace(/[\s,;]+$/, '');
+  if (s.length < 4 || s.length > 24) return '';
+  if (!/\d/.test(s)) return ''; // PSA / ahead / other OCR words
+  if (!/^[A-Za-z0-9][A-Za-z0-9\-/#]*$/.test(s)) return '';
+  if (/^(19|20)\d{2}$/.test(s)) return '';
+  if (/^(invoice|total|date|store|vendor|ahead|exception)$/i.test(s)) return '';
+  return s;
+}
+
+export function extractInvoiceDate(text: string | null | undefined): string {
+  const t = String(text ?? '');
+  const iso = t.match(/\b(20\d{2})\s*[-/.]\s*(0?[1-9]|1[0-2])\s*[-/.]\s*(0?[1-9]|[12]\d|3[01])\b/);
+  const m = iso
+    ? { y: +iso[1], mo: +iso[2], d: +iso[3] }
+    : (() => {
+        const x = t.match(/\b(0?[1-9]|1[0-2])\s*[-/.]\s*(0?[1-9]|[12]\d|3[01])\s*[-/.]\s*(20\d{2}|\d{2})\b/);
+        return x ? { mo: +x[1], d: +x[2], y: x[3].length === 2 ? 2000 + +x[3] : +x[3] } : null;
+      })();
+  if (!m || m.y < 2020 || m.y > 2035 || m.d > 31) return '';
+  const dt = new Date(Date.UTC(m.y, m.mo - 1, m.d));
+  if (dt.getUTCMonth() !== m.mo - 1 || dt.getUTCDate() !== m.d) return '';
+  return dt.toISOString().slice(0, 10);
+}
+
+const SUMMARY_NAME_RE =
+  /\b(sub\s*-?\s*total|grand\s+total|invoice\s+total|total\s+(due|amount|tax|cases?|pallets?|units?|qty|quantity|savings?|discounts?)|amount\s+due|balance\s+due|other\s+subtotal|total\s+delivered)\b/i;
+const SAVINGS_SUMMARY_RE = /^\W*(instant\s+savings?|total\s+savings?|savings?\s+total|you\s+saved)\W*$/i;
+const SAVINGS_LINE_RE = /\b(inst\s*sv|instant\s+savings?|savings?|discount|rebate|coupon)\b/i;
+const HEADER_GARBAGE_RE =
+  /^\W*(7\s*-?\s*)?(eleven|exception(\s+report)?|invoice|store|vendor|supplier)\b[\w\s-]*$/i;
+
+function normTokens(name: string): string[] {
+  return String(name ?? '')
+    .toUpperCase()
+    .replace(/\b\d{8,14}\b/g, ' ') // UPCs embedded in raw names
+    .replace(/^\s*(?=[A-Z0-9-]*\d)[A-Z0-9]{3,}[- ]+(?=\D)/, ' ') // leading item code, best effort
+    .replace(/[^A-Z0-9]+/g, ' ')
+    .split(' ')
+    .filter((w) => w && !/^(EA|EACH|CASE|CS|CT|PK|PACK|BX|BOX)$/.test(w));
+}
+
+type CleanableLine = {
+  name: string; barcode?: string | null; itemCode?: string | null;
+  qty: number; unitCostCents: number; totalCents?: number | null;
+};
+
+function lineTotal(l: CleanableLine): number {
+  return l.totalCents != null ? l.totalCents : Math.round((l.qty || 0) * (l.unitCostCents || 0));
+}
+function sameMoney(a: number, b: number): boolean {
+  return a !== 0 && b !== 0 && Math.abs(a - b) <= 1;
+}
+function namesMatch(a: string, b: string): boolean {
+  const ta = normTokens(a), tb = normTokens(b);
+  if (!ta.length || !tb.length) return false;
+  const sa = new Set(ta), sb = new Set(tb);
+  const inter = [...sa].filter((w) => sb.has(w)).length;
+  const union = new Set([...sa, ...sb]).size;
+  if (inter === Math.min(sa.size, sb.size) && inter >= 1 && Math.min(sa.size, sb.size) >= 2) return true;
+  if (inter / union >= 0.6) return true;
+  // OCR-truncated raw name: shared first two significant tokens
+  return ta.length >= 2 && tb.length >= 2 && ta[0] === tb[0] && ta[1] === tb[1];
+}
+function isDuplicate(a: CleanableLine, b: CleanableLine): boolean {
+  const money =
+    sameMoney(lineTotal(a), lineTotal(b)) ||
+    sameMoney(a.unitCostCents, b.unitCostCents) ||
+    sameMoney(a.unitCostCents, lineTotal(b)) ||
+    sameMoney(lineTotal(a), b.unitCostCents);
+  if (!money) return lineTotal(a) === 0 && lineTotal(b) === 0 && (namesMatch(a.name, b.name) || (!!a.barcode && a.barcode === b.barcode));
+  if (a.barcode && b.barcode && String(a.barcode) === String(b.barcode)) return true;
+  if (a.itemCode && b.itemCode && String(a.itemCode) === String(b.itemCode) && namesMatch(a.name, b.name)) return true;
+  return namesMatch(a.name, b.name);
+}
+function lineScore(l: CleanableLine): number {
+  let s = 0;
+  if (l.barcode) s += 3;
+  if (l.itemCode) s += 1;
+  if (l.totalCents != null) s += 1;
+  if (!/^\s*\d{4,}\b/.test(l.name)) s += 2; // structured/clean name over raw
+  if (l.name.length >= 8 && l.name.length <= 60) s += 1;
+  return s;
+}
+
+export function cleanInvoiceLines<T extends CleanableLine>(
+  lines: T[] | null | undefined,
+  opts: { invoiceTotalCents?: number | null } = {},
+): T[] {
+  const total = opts.invoiceTotalCents ?? null;
+  const kept: T[] = [];
+  for (const raw of lines ?? []) {
+    const l: T = { ...raw, name: String(raw.name ?? '').trim() };
+    if (!l.name) continue;
+    if (SUMMARY_NAME_RE.test(l.name) || SAVINGS_SUMMARY_RE.test(l.name)) continue;
+    if (/\b(cases?|pallets?)\b/i.test(l.name) && /\b(total|delivered|count)\b/i.test(l.name)) continue;
+    if (HEADER_GARBAGE_RE.test(l.name) && !l.barcode) continue;
+    if (/\b(eleven|exception)\b/i.test(l.name) && !l.barcode) continue;
+    const amt = Math.abs(lineTotal(l));
+    // Garbled total-as-line, e.g. Sam's "emit x" at exactly the invoice total.
+    if (total && amt === Math.abs(total) && normTokens(l.name).length <= 3 && !/\d/.test(l.name)) continue;
+    if (SAVINGS_LINE_RE.test(l.name) && !SAVINGS_SUMMARY_RE.test(l.name)) {
+      l.unitCostCents = -Math.abs(l.unitCostCents || 0);
+      if (l.totalCents != null) l.totalCents = -Math.abs(l.totalCents);
+      if (!l.qty) l.qty = 1;
+    }
+    const dupIdx = kept.findIndex((k) => isDuplicate(k, l));
+    if (dupIdx >= 0) {
+      const cur = kept[dupIdx];
+      const better = lineScore(l) > lineScore(cur) ? l : cur;
+      const other = better === l ? cur : l;
+      kept[dupIdx] = {
+        ...better,
+        barcode: better.barcode || other.barcode || null,
+        itemCode: better.itemCode || other.itemCode || null,
+      };
+      continue;
+    }
+    kept.push(l);
+  }
+  return kept;
+}
+
+const EXCEPTION_HEADER_WORDS = new Set([
+  'UPC','ITEM','DESCRIPTION','EXPECTED','RECEIVED','NET','VARIANCE','QTY','QUANTITY',
+  'COST','PRICE','ELEVEN','EXCEPTION','REPORT','STORE','VENDOR','DATE','INVOICE',
+  'ORDERED','SHIPPED','DELIVERED','TOTAL','CASE','CASES',
+]);
+
+// Rotated/garbled 7-Eleven exception rows: columns may arrive in any order,
+// UPCs may contain OCR O/l/I, qty may be labelled net/net2, price may be absent.
+function parseExceptionRow(rawLine: string): InvoiceLineInput | null {
+  const line = rawLine.replace(/\s+/g, ' ').trim();
+  if (!line || HEADER_GARBAGE_RE.test(line)) return null;
+  const upcMatch = line.match(/\b[0-9OIl]{10,14}\b/);
+  const barcode = upcMatch
+    ? upcMatch[0].replace(/[Oo]/g, '0').replace(/[Il]/g, '1')
+    : null;
+  const money = [...line.matchAll(/-?\$?\d{1,3}(?:,\d{3})*\.\d{2}\b/g)]
+    .map((m) => Math.round(parseFloat(m[0].replace(/[$,]/g, '')) * 100));
+  const netMatch = line.match(/\bnet\s*[:#]?\s*(-?\d{1,4})\b/i);
+  let rest = line;
+  if (upcMatch) rest = rest.replace(upcMatch[0], ' ');
+  rest = rest
+    .replace(/-?\$?\d{1,3}(?:,\d{3})*\.\d{2}\b/g, ' ')
+    .replace(/\bnet\s*[:#]?\s*-?\d{1,4}\b/i, ' ')
+    .replace(/\b\d{1,2}[-/]\d{1,2}[-/](?:\d{2}|\d{4})\b/g, ' ');
+  const ints = [...rest.matchAll(/(?:^|\s)(-?\d{1,4})(?=\s|$)/g)].map((m) => parseInt(m[1], 10));
+  const words = rest
+    .split(/[^A-Za-z0-9]+/)
+    .filter((w) => w && !EXCEPTION_HEADER_WORDS.has(w.toUpperCase()))
+    .filter((w) => /[A-Za-z]/.test(w));
+  const name = words.join(' ').trim();
+  if (!name || !/[A-Za-z]{3,}/.test(name)) return null;
+  if (!barcode && !netMatch) return null;
+  let qty: number;
+  if (netMatch) qty = Math.max(0, parseInt(netMatch[1], 10));
+  else if (ints.length >= 3) qty = Math.max(0, ints[ints.length - 2]);
+  else if (ints.length >= 1) qty = Math.max(0, ints[ints.length - 1]);
+  else qty = 0;
+  return {
+    name,
+    barcode: barcode ?? undefined,
+    qty,
+    unitCostCents: money.length ? money[money.length - 1] : 0,
+  };
 }
