@@ -298,7 +298,7 @@ export async function readCloseup(file: File) {
   }
 }
 
-export async function tableReview(
+async function tableReviewRaw(
   file: Blob,
   worker: Worker,
   initial: string,
@@ -673,4 +673,38 @@ function flatTop(
     }
   }
   return longest / width;
+}
+
+
+// The free/local OCR path (cloud read off) builds drafts from tableReview and
+// posts them to /manual, bypassing the API cleanInvoiceLines/mergeInvoiceHeader
+// used by /scan. Clean here, at the choke point every local supplier parser
+// returns through, so United header/blank duplicates, Sam's savings-as-total
+// and 7-Eleven exception-header rows never reach the review or the draft.
+export function cleanReview(review: Review | null): Review | null {
+  if (!review) return review;
+  const junk = /\b(savings?|discount|subtotal|grand total|total|tax|change|cash|visa|mastercard|balance|amount due|inst sv|final exception|shortage check|net received|delivered|returned|expected|description|quantity|unit price|invoice no|supplier)\b/i;
+  const seen = new Set<string>();
+  const named = new Set(review.items.filter((i) => i.qty && i.cost).map((i) => i.name.trim().toLowerCase()));
+  const items = review.items.filter((i) => {
+    const name = (i.name || '').trim();
+    if (name.length < 3 || !/[a-z]{3}/i.test(name)) return false;
+    if (name.toLowerCase() === (review.supplier || '').trim().toLowerCase()) return false;
+    if (junk.test(name) && (!i.cost || /savings|total|tax|final exception|shortage|net received/i.test(name))) return false;
+    if (!i.qty && !i.cost && named.has(name.toLowerCase())) return false;
+    const key = [name.toLowerCase(), i.qty || '', i.cost || '', i.barcode || ''].join('|');
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  const net = items.reduce((s, i) => s + (parseFloat(i.cost || '0') || 0) - (parseFloat(i.discount || '0') || 0), 0);
+  const disc = items.reduce((s, i) => s + (parseFloat(i.discount || '0') || 0), 0);
+  let total = review.total;
+  const t = parseFloat(total || '0') || 0;
+  if (net > 0 && (!t || t < net * 0.5 || (disc > 0 && Math.abs(t - disc) < 0.01))) total = net.toFixed(2);
+  return { ...review, items, total, date: review.date || readDate(review.text || '') };
+}
+
+export async function tableReview(...args: Parameters<typeof tableReviewRaw>) {
+  return cleanReview(await tableReviewRaw(...args));
 }
