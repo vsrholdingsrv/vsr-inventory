@@ -14,7 +14,7 @@ import {
   matchInvoiceLines,
   type DuplicateInvoice,
   type MatchedInvoiceLine,
-  parseOcrRows, parseOcrText,
+  beverageRows, parseOcrRows, parseOcrText,
   plausibleInvoiceNumber,
   reconcileInvoice,
   SampleInvoiceProvider,
@@ -387,14 +387,22 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
           // Fall back to plain text when no rows were sent.
           if (body.ocrRows && body.ocrRows.length > 0) {
             const rowsText = body.ocrRows.join('\n');
-            const { supplier, invoiceNumber } = extractInvoiceHeader(rowsText);
+            const plain = body.ocrText ?? '';
+            const plainItems = beverageRows(plain.split(/\r?\n/));
+            const grouped = beverageRows(body.ocrRows);
+            const usePlain = plainItems !== null && plainItems.length >= (grouped?.length ?? 0);
+            const selected = usePlain ? plain : rowsText;
             extracted = {
-              supplier,
-              invoiceNumber,
-              lines: parseOcrRows(body.ocrRows),
+              ...extractInvoiceHeader(selected),
+              lines: usePlain ? plainItems! : grouped ?? parseOcrRows(body.ocrRows),
             };
-            reconText = rowsText;
-            rows = body.ocrRows;
+            reconText = selected;
+            rows = selected.split(/\r?\n/);
+            if (!extracted.lines.length && plain.trim() && !grouped && !plainItems) {
+              extracted = parseOcrText(plain);
+              reconText = plain;
+              rows = plain.split(/\r?\n/);
+            }
             if (extracted.lines.length === 0) {
               throw new Error(
                 'No invoice lines could be read from this photo. Try a closer, well-lit shot of the full invoice, or enter the lines manually.',
@@ -426,7 +434,8 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
       const phoneRows: string[] = Array.isArray((body as any).ocrRows) && (body as any).ocrRows.length
         ? (body as any).ocrRows.map(String)
         : String((body as any).ocrText ?? '').split(/\r?\n/);
-      if (phoneRows.some((r) => r.trim())) {
+      if (phoneRows.some((r) => r.trim()) && !beverageRows(reconText.split(/\r?\n/)) &&
+          !(body.ocrRows?.length && reconText === body.ocrText && reconText !== phoneRows.join('\n'))) {
         const extra = parseOcrText(phoneRows.join('\n'));
         if (extra.lines.length) {
           extracted = { ...current, invoiceDate: current.invoiceDate ?? extra.invoiceDate,
@@ -497,7 +506,12 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
       res.status(201).json({
         ...draft,
         lines,
-        warnings: await draftWarnings(pool, draft, matched, catalog),
+        warnings: [
+          ...(await draftWarnings(pool, draft, matched, catalog)),
+          ...(beverageRows(reconText.split(/\r?\n/)) || /whole foods market/i.test(reconText)
+            ? ['Partial scan possible. Check every product, UPC, case versus unit quantity and price against the paper. Unreadable rows may be missing.']
+            : []),
+        ],
         // Which reader won, and the exact text it read — the UI shows this
         // (not the phone's own OCR text) in "What was read from the photo".
         reader,

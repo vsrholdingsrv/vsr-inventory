@@ -527,7 +527,76 @@ export function shouldRetryRotatedOcr(text: string, parsedLineCount: number): bo
 }
 
 
+function validGtin(code: string): boolean {
+  return /^(?:\d{12,14})$/.test(code) && !/^0+$/.test(code) &&
+    [...code].reverse().reduce((s, d, j) => s + Number(d) * (j % 2 ? 3 : 1), 0) % 10 === 0;
+}
+
+// A CS line identifies a case, not necessarily its consumer UPC.
+function caseRows(rows: string[]): InvoiceLineInput[] | null {
+  if (rows.filter(r => /\b\d{11,14}\b.*?\b[il]?cs\b/i.test(r)).length < 2) return null;
+  const result: InvoiceLineInput[] = [];
+  for (const row of rows) {
+    const m = row.replace(/[|()[\]$~]/g, ' ').replace(/\.\s+/g, '.').trim()
+      .match(/^(.+?)\s+(\d{11,14})\s+(\d{1,3})\s+[il]?cs\s+(\d+\.?\d{2})\s+(\d+\.\d{2})$/i);
+    if (!m || !/[a-z]{3}/i.test(m[1])) continue;
+    const barcode = m[2].padStart(12, '0');
+    const qty = Number(m[3]);
+    const unitCostCents = Number(m[4].replace('.', ''));
+    if (!validGtin(barcode) || !qty || !unitCostCents || qty * unitCostCents !== moneyToCents(m[5])) continue;
+    result.push({name: m[1].trim() + ' (case)', barcode, qty, unitCostCents});
+  }
+  return result;
+}
+
+// Two-line beverage tickets print a consumer UPC above wholesale, cases,
+// units, net/case and extension. OCR frequently joins units with net.
+export function beverageRows(rows: string[]): InvoiceLineInput[] | null {
+  const text = rows.join('\n');
+  if (!/cases\s+units/i.test(text) || !/\d-\d{5}-\d{5}-/.test(text)) return caseRows(rows);
+  rows = rows.map(r => r.trim()).filter(Boolean);
+  const result: InvoiceLineInput[] = [];
+  for (let i = 0; i + 1 < rows.length; i++) {
+    const item = rows[i].match(/^(.*?)\b(\d-\d{5}-\d{5}-\s*\d)\b/);
+    if (!item) continue;
+    const barcode = item[2].replace(/\D/g, '');
+    if (!validGtin(barcode)) continue;
+    const name = item[1].split(/(?:\||\bINVOICE\b|\bc\/o\b|\bNW\b|\bDETAIL\b|\d{3,}\b|,\s*)/i)
+      .pop()!.replace(/^.*(?:[#!]\s*\S+ |& )/, '').replace(/^[^a-z]+/i, '').trim();
+    if (!/[a-z]{2}/i.test(name)) continue;
+    const price = rows[i + 1].match(/\b\d{1,3}\.?\d{2}[\s/]+(\d{1,3})\s+["“]?\s*(?:(\d{1,3})\s+)?(\d{1,6}\.?\d{2})\s+(\d{1,5}\.?\d{2})\s*[)|]*$/);
+    if (!price) continue;
+    const cases = Number(price[1]);
+    const total = Number(price[4].replace('.', ''));
+    if (!cases || !total || total % cases) continue;
+    // Split the merged digits only if the printed extension proves the net.
+    const digits = price[3].replace('.', '');
+    const net = String(total / cases);
+    // Never move digits across an explicit column boundary.
+    if (price[2] ? Number(digits) !== total / cases : !digits.endsWith(net)) continue;
+    const units = Number(price[2] ?? digits.slice(0, -net.length));
+    if (units < cases || units > 999 || units % cases || total < units) continue;
+    result.push({ name, barcode, qty: units, unitCostCents: Math.round(total / units) });
+  }
+  return result;
+}
+
 export function parseOcrRows(rows: string[]): InvoiceLineInput[] {
+  if (/Haul\s*Total/i.test(rows.join(' ')) && /\bTON\b/.test(rows.join(' '))) return [];
+  const beverage = beverageRows(rows);
+  if (beverage) return beverage;
+  if (/whole foods market/i.test(rows.join('\n'))) {
+    const items = new Map<string, InvoiceLineInput>();
+    for (const row of rows) {
+      const m = row.trim().match(/^[*x]\s+(.+?)\s+(?:NP\s+)?\$?(\d+\.\d{2})\s+F\b/i);
+      if (!m || !/[a-z]{3}/i.test(m[1])) continue;
+      const key = m[1].toUpperCase() + ':' + m[2];
+      const item = items.get(key);
+      if (item) item.qty++;
+      else items.set(key, {name: m[1], qty: 1, unitCostCents: moneyToCents(m[2])});
+    }
+    if (items.size) return [...items.values()];
+  }
   const original = parseOcrRowsOriginal(rows);
   const generic = parseGenericRows(rows);
   const joined = rows.join('\n');
@@ -581,7 +650,8 @@ export function parseOcrText(text: string): ExtractedInvoice {
   }
   flush();
 
-  const lines = parseOcrRows(logical);
+  const lines = /whole foods market/i.test(text) ? parseOcrRows(rawLines)
+    : beverageRows(rawLines) ?? parseOcrRows(logical);
 
   if (lines.length === 0) {
     throw new Error(
@@ -610,7 +680,7 @@ export function reconcileInvoice(
   text: string,
   lines: InvoiceLineInput[],
 ): Reconciliation {
-  const totalMatch = text.match(/invoice\s+\$?\s*([\d,]+\.\d{2})/i);
+  const totalMatch = text.match(/invoice:?\s+\$?\s*([\d,]+\.\d{2})/i);
   const expectedTotalCents = totalMatch
     ? Math.round(Number(totalMatch[1].replace(/,/g, '')) * 100)
     : null;

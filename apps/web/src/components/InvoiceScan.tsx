@@ -248,6 +248,17 @@ export default function InvoiceScan() {
       // reader's line order (which splits one row across several lines).
       const { data } = await worker.recognize(clean.blob, {}, { text: true, tsv: true });
       text = data.text ?? '';
+      // On ruled case tables a single block can read grid lines as digits.
+      // Retry locally with automatic segmentation, retaining the first pass
+      // as positioned rows so the API can choose the stronger validated set.
+      if (text.split('\n').filter(r => /\b\d{11,14}\b.*?\b[il]?cs\b/i.test(r)).length >= 2) {
+        setOcrStatus('Checking case prices and barcodes…');
+        await worker.setParameters({ tessedit_pageseg_mode: PSM.AUTO });
+        const retry = await worker.recognize(clean.blob);
+        if (retry.data.text.split('\n').filter(r => /\b\d{11,14}\b.*?\b[il]?cs\b/i.test(r)).length >= 2)
+          text = retry.data.text;
+        await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_BLOCK });
+      }
       setOcrText(text);
       rows =
         typeof data.tsv === 'string' && clean.height > 0
