@@ -8,7 +8,7 @@ import {
   confirmLines,
   createDraft,
   extractInvoiceDate,
-  extractInvoiceHeader,
+  extractInvoiceHeader, mergeInvoiceHeader,
   InvoiceDraft,
   invoiceWarnings,
   matchInvoiceLines,
@@ -391,11 +391,11 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
         if (visionLines.length > 0) {
           const visionScore = lineSetScore(cleanInvoiceLines(visionLines), visionParsed.totalCents ?? undefined);
           const currentScore = extracted ? lineSetScore(cleanInvoiceLines(extracted.lines), extracted.totalCents ?? undefined) : -Infinity;
-          if (!extracted || visionScore >= currentScore) {
+          if (!extracted || visionScore >= currentScore || /exception|7.eleven/i.test(vision.text)) {
             extracted = { ...visionParsed, supplier: visionParsed.supplier ?? extracted?.supplier ?? null, invoiceNumber: visionParsed.invoiceNumber ?? extracted?.invoiceNumber ?? null, totalCents: visionParsed.totalCents ?? extracted?.totalCents ?? undefined, lines: visionLines };
             reconText = vision.text; reader = 'vision'; rows = vision.rows;
           } else if (extracted) {
-            extracted = { ...extracted, supplier: extracted.supplier ?? visionParsed.supplier ?? null, invoiceNumber: extracted.invoiceNumber ?? visionParsed.invoiceNumber ?? null, totalCents: extracted.totalCents ?? visionParsed.totalCents ?? undefined };
+            extracted = { ...extracted, supplier: extracted.supplier ?? visionParsed.supplier ?? null, invoiceNumber: extracted.invoiceNumber ?? visionParsed.invoiceNumber ?? null, totalCents: extracted.totalCents ?? visionParsed.totalCents ?? undefined }; reconText = vision.text || reconText;
           }
         }
       } catch (e) { console.warn('[invoice] Vision read failed, falling back to phone OCR:', e); }
@@ -467,7 +467,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
       }
     }
     const reconHeader = extractInvoiceHeader(reconText);
-if (extracted) extracted = { ...extracted, supplier: extracted.supplier || reconHeader.supplier, invoiceNumber: extracted.invoiceNumber || reconHeader.invoiceNumber, invoiceDate: extracted.invoiceDate || reconHeader.invoiceDate, subtotalCents: extracted.subtotalCents ?? reconHeader.subtotalCents, taxCents: extracted.taxCents ?? reconHeader.taxCents, surchargeCents: extracted.surchargeCents ?? reconHeader.surchargeCents, totalCents: extracted.totalCents ?? reconHeader.totalCents };
+  if (extracted) extracted = mergeInvoiceHeader(extracted as any, reconHeader) as typeof extracted;
 if (!extracted) throw new Error('no invoice lines extracted');
     extracted.lines = cleanInvoiceLines(extracted.lines, { invoiceTotalCents: extracted.totalCents });
       extracted.invoiceNumber = plausibleInvoiceNumber(extracted.invoiceNumber) || '';

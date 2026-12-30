@@ -431,6 +431,7 @@ function parseGenericRows(rowsIn: string[]): InvoiceLineInput[] {
 }
 
 const KNOWN_SUPPLIERS: Array<[RegExp, string]> = [
+  [/\bunited\b/i, 'United'], [/\bsam'?s\s+club\b/i, "Sam's Club"], [/7\s*-?\s*eleven/i, '7-Eleven'],
   [/united\s+custom\s+distribution/i, 'United Custom Distribution'],
   [/sam'?s\s+club|\bsam'?s\b/i, "Sam's Club"],
   [/7\s*-?\s*eleven/i, '7-ELEVEN'],
@@ -526,7 +527,7 @@ export function extractInvoiceHeader(text: string): InvoiceHeader {
     if (/sub\s*-?\s*total/i.test(line)) subtotalCents = amount;
     else if (/surcharge|fuel\s+(charge|surcharge)|service\s+charge/i.test(line)) surchargeCents = amount;
     else if (/\b(sales\s+)?tax\b/i.test(line) && !/taxable/i.test(line)) taxCents = amount;
-    else if (/grand\s+total|total\s+due|balance\s+due|amount\s+due|^total\b|\btotal\s*[:$]/i.test(line)) totalCandidates.push(amount);
+    else if (/grand\s+total|total\s+due|balance\s+due|amount\s+due|^total\b|\btotal\b/i.test(line)) totalCandidates.push(amount);
   }
   let totalCents: number | undefined;
   if (totalCandidates.length) {
@@ -680,10 +681,10 @@ export function chooseBestLineSet(candidates: InvoiceLineInput[][], totalCents?:
 }
 export function parseVisionInvoice(text: string, rows: string[]): ExtractedInvoice {
   const header = extractInvoiceHeader(text);
-  const rawLines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+  const rawLines = text.split('\n').map((x) => x.trim()).filter(Boolean);
   const isException = /exception|net received/i.test(text) || (/delivered/i.test(text) && /returned/i.test(text)) || /7\s*-?\s*eleven/i.test(text);
-  const exceptionLines = isException ? [...rows, ...rawLines].map((r) => { const l = parseExceptionRow(r); return l && l.qty > 0 && !/^(final|exception|upc|description)/i.test(l.name) && (l.barcode || /delivered|returned|net/i.test(r)) ? l : null; }).filter((l): l is InvoiceLineInput => Boolean(l)) : [];
-  const lines = exceptionLines.length >= 2 ? exceptionLines : chooseBestLineSet([parseOcrRows(rows), parseOcrRows(rawLines), exceptionLines], header.totalCents);
+  const exceptionLines = isException ? [...rows, ...rawLines].map((r) => { const l = parseExceptionRow(r); return l && l.qty >= 0 && !/^(final|exception|upc|description)/i.test(l.name) ? l : null; }).filter((l): l is InvoiceLineInput => Boolean(l)) : [];
+  const rawBest = chooseBestLineSet([parseOcrRows(rows), parseOcrRows(rawLines), exceptionLines], header.totalCents); const excNames = new Set(exceptionLines.map((l:any)=>l.name.toLowerCase().replace(/[^a-z0-9]/g,''))); const bestLines = isException && exceptionLines.length ? rawBest.filter((l:any)=>excNames.has(l.name.toLowerCase().replace(/[^a-z0-9]/g,''))) : rawBest; const lines = isException ? (bestLines.length ? bestLines : exceptionLines) : bestLines;
   return { ...header, lines: cleanInvoiceLines(lines, { invoiceTotalCents: header.totalCents }) };
 }
 
@@ -1071,9 +1072,9 @@ export function extractInvoiceDate(text: string | null | undefined): string {
 }
 
 const SUMMARY_NAME_RE =
-  /\b(sub\s*-?\s*total|grand\s+total|invoice\s+total|total\s+(due|amount|tax|cases?|pallets?|units?|qty|quantity|savings?|discounts?)|amount\s+due|balance\s+due|other\s+subtotal|total\s+delivered)\b/i;
+  /\b(sub\s*-?\s*total|grand\s+total|invoice\s+total|total\s+(due|amount|tax|cases?|pallets?|units?|qty|quantity|savings?|discounts?)|amount\s+due|balance\s+due|other\s+subtotal|total\s+delivered\b|visa|mastercard|amex|discover|debit|credit|payment|tender|cash|check)/i;
 const SAVINGS_SUMMARY_RE = /^\W*(instant\s+savings?|total\s+savings?|savings?\s+total|you\s+saved)\W*$/i;
-const SAVINGS_LINE_RE = /\b(inst\s*sv|instant\s+savings?|savings?|discount|rebate|coupon)\b/i;
+const SAVINGS_LINE_RE = /\b(inst\.?\s*sv|instant\s+savings?|savings?|discount|promo(?:tion)?|coupon|rebate|markdown)\b/i;
 const HEADER_GARBAGE_RE =
   /^\W*(7\s*-?\s*)?(eleven|exception(\s+report)?|invoice|store|vendor|supplier)\b[\w\s-]*$/i;
 
@@ -1118,6 +1119,8 @@ function tokensFuzzyMatch(a: string, b: string): boolean {
 // Garbage $0 header fragments ("18", "TOB", "sam's club") from vision/OCR.
 // Never drops qty-0 exception lines or coded lines: those must surface.
 export function isGarbageZeroLine(l: CleanableLine): boolean {
+  if ((l.discountCents ?? 0) > 0) return false;
+  if ((l.discountCents ?? 0) > 0) return false;
   if ((l.qty ?? 0) === 0) return false;
   if (l.barcode || l.itemCode) return false;
   if ((l.unitCostCents || 0) !== 0) return false;
@@ -1183,10 +1186,69 @@ export function pricedLineCount(lines: CleanableLine[]): number {
 export function supplementInvoiceLines<T extends CleanableLine>(primary: T[], extra: T[], opts?: { invoiceTotalCents?: number }): T[] {
   return cleanInvoiceLines([...primary, ...extra], opts);
 }
+// Live-retest fixes: AI header values can be comma-truncated ($1,007.79 -> $7.79)
+// or zero/blank (United) while OCR raw text has a coherent header. Prefer the
+// OCR header when it is internally coherent or the AI value is missing/truncated.
+export function mergeInvoiceHeader<T extends Record<string, any>>(extracted: T, recon: Record<string, any>): T {
+  const out: Record<string, any> = { ...extracted };
+  const generic = /^(other|unknown|supplier|vendor|n\/?a|none|-)$/i;
+  if (!out.supplier || generic.test(String(out.supplier).trim())) out.supplier = recon.supplier || out.supplier;
+  if (!out.invoiceNumber) out.invoiceNumber = recon.invoiceNumber || out.invoiceNumber;
+  if (!out.invoiceDate) out.invoiceDate = recon.invoiceDate || out.invoiceDate;
+  const pos = (v: any) => (typeof v === 'number' && v > 0 ? v : null);
+  const rSub = pos(recon.subtotalCents), rTax = pos(recon.taxCents) ?? 0;
+  const rSur = pos(recon.surchargeCents) ?? 0, rTot = pos(recon.totalCents);
+  const reconCoherent = !!(rTot && rSub && Math.abs(rSub + rTax + rSur - rTot) <= Math.max(200, rTot * 0.02));
+  const eTot = pos(out.totalCents);
+  // Truncation: 100779 -> 779 / 15779, or total far below its own subtotal.
+  const truncated = !!(rTot && eTot && eTot < rTot && (rTot % 1000 === eTot % 1000 || eTot < (pos(out.subtotalCents) ?? rSub ?? 0) * 0.9));
+  if (rTot && (!eTot || truncated || (reconCoherent && eTot !== rTot && Math.abs((pos(out.subtotalCents) ?? 0) + (pos(out.taxCents) ?? 0) + (pos(out.surchargeCents) ?? 0) - eTot) > Math.abs(rSub! + rTax + rSur - rTot)))) {
+    out.totalCents = rTot;
+    if (rSub) out.subtotalCents = rSub;
+    if (pos(recon.taxCents)) out.taxCents = recon.taxCents;
+    if (pos(recon.surchargeCents)) out.surchargeCents = recon.surchargeCents;
+  } else {
+    if (!pos(out.subtotalCents) && rSub) out.subtotalCents = rSub;
+    if (!pos(out.taxCents) && pos(recon.taxCents)) out.taxCents = recon.taxCents;
+    if (!pos(out.surchargeCents) && pos(recon.surchargeCents)) out.surchargeCents = recon.surchargeCents;
+    if (!eTot && rTot) out.totalCents = rTot;
+  }
+  return out as unknown as T;
+}
+const JUNK_LINE_RE = /^(.*(subtotal|grand total|total cases|pallets? delivered|delivered total).*|visa|master\s?card|amex|american express|discover|debit|credit( card)?|card( payment)?|payment|tender(ed)?|cash|change( due)?|amount (due|paid|tendered)|balance( due)?|inst(ant)?( sv| savings?)?|total savings?|you saved|savings? total)\b/i;
+const SAVINGS_ANY_RE = /\b(inst\.?\s*sv|instant\s+savings?|savings?|discount|promo(?:tion)?|coupon|rebate|markdown)\b/i;
+function skeleton(name: string): string { return name.toLowerCase().replace(/[^a-z0-9]/g, '').replace(/(.)\1+/g, '$1'); }
+function preprocessLines<T extends Record<string, any>>(lines: T[]): T[] {
+  const kept: T[] = [];
+  for (const raw of lines) {
+    const l: Record<string, any> = { ...raw };
+    const name = String(l.name ?? '').trim();
+    if (!name) continue;
+    const amt = Math.abs(l.discountCents || l.lineTotalCents || l.totalCents || l.unitCostCents || 0);
+    if (SAVINGS_ANY_RE.test(name) && !/^(total|you saved|instant savings?|savings?( total)?)/i.test(name)) {
+      // Savings are discounts, never positive merchandise rows.
+      if (amt > 0) { kept.push({ ...l, qty: 1, unitCostCents: 0, lineTotalCents: 0, totalCents: 0, discountCents: amt } as unknown as T); }
+      continue;
+    }
+    if (JUNK_LINE_RE.test(name) || /pallets|subtotal|total cases|grand total/i.test(name)) continue;
+    
+    kept.push(l as T);
+  }
+  // Garbled-repeat dedupe (United OTHER + generic re-read): same skeleton name
+  // with same qty or same money, even if barcode/name spelling was garbled.
+  const out: T[] = [];
+  for (const l of kept) {
+    const dup = out.findIndex((o: any) => skeleton(String(o.name)) === skeleton(String(l.name)) && skeleton(String(l.name)).length >= 4 && (o.qty === l.qty && (((o.lineTotalCents || o.totalCents || 0) === (l.lineTotalCents || l.totalCents || 0) && ((o.lineTotalCents || o.totalCents || 0) !== 0 || (o.discountCents || 0) > 0)) || (o.unitCostCents && o.unitCostCents === l.unitCostCents))));
+    if (dup >= 0) { const o: any = out[dup]; if (o.discountCents && (l as any).discountCents) { out[dup] = { ...o, discountCents: o.discountCents + (l as any).discountCents }; continue; } if (!o.barcode && (l as any).barcode) out[dup] = l; continue; }
+    out.push(l);
+  }
+  return out;
+}
 export function cleanInvoiceLines<T extends CleanableLine>(
   lines: T[] | null | undefined,
   opts: { invoiceTotalCents?: number | null } = {},
 ): T[] {
+  lines = preprocessLines(lines as any) as typeof lines;
   const total = opts.invoiceTotalCents ?? null;
   const kept: T[] = [];
   for (const raw of lines ?? []) {
@@ -1258,7 +1320,7 @@ function parseExceptionRow(rawLine: string): InvoiceLineInput | null {
   if (!name || !/[A-Za-z]{3,}/.test(name)) return null;
 
   let qty: number;
-  const delM = line.match(/\b(?:delivered|delivery|received)\D{0,12}(\d+)\b/i); const retM = line.match(/\b(?:returned|returns?|shortage|short)\D{0,12}(\d+)\b/i);
+  const delM = line.match(/\b(?:delivered|delivery|received)\D{0,12}(\d+)\b/i); if (!barcode && !netMatch && ints.length < 3 && !/delivered|delivery|received/i.test(line)) return null; const retM = line.match(/\b(?:returned|returns?|shortage|short)\D{0,12}(\d+)\b/i);
   if (delM) qty = Math.max(0, parseInt(delM[1], 10) - (retM ? parseInt(retM[1], 10) : 0));
   else if (netMatch) qty = Math.max(0, parseInt(netMatch[1], 10));
   else if (ints.length >= 4 && ints[ints.length-4] - ints[ints.length-3] - ints[ints.length-2] === ints[ints.length-1]) qty = ints[ints.length-1];
