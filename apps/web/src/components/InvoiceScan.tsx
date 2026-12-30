@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { tableReview, validCode, type Review, type ReviewItem } from './tableReview';
+import { tableReview, validCode, cleanProduct, type Review, type ReviewItem } from './tableReview';
 import { createWorker, PSM } from 'tesseract.js';
 import {
   createManualInvoice,
@@ -179,6 +179,8 @@ export default function InvoiceScan() {
   const reviewCents = manualLines.reduce((sum, l) => sum + Number(l.qty) *
     (Math.round(Number(l.cost)*100) - Math.round(Number(l.discount || 0)*100)), 0);
   const incomplete = manualLines.some(l => !l.qty || (+l.qty > 0 && !l.cost));
+  const receipt = review?.supplier==="Sam's Club";
+  const documentTotal=review?.total || (receipt && !incomplete ? (reviewCents/100).toFixed(2) : '');
 
   async function handleManual() {
     if(review && (!verified || manualLines.some(l=>!l.name.trim() || !/^\d+$/.test(l.qty) ||
@@ -209,7 +211,10 @@ export default function InvoiceScan() {
     setError(null);
     setMessage(null);
     try {
-      setDraft(await createManualInvoice(manualSupplier.trim(), manualInvoiceNo.trim(), lines));
+      setDraft(await createManualInvoice(manualSupplier.trim(), manualInvoiceNo.trim(), lines,undefined,{
+        invoiceDate:review?.date||undefined,totalCents:documentTotal?Math.round(+documentTotal*100):undefined,
+        subtotalCents:receipt?reviewCents:undefined
+      }));
       setMessage('Manual draft created — review each line before posting.');
       setReview(null);
       setManualLines([{name:'',qty:'',cost:''}]);
@@ -269,7 +274,7 @@ export default function InvoiceScan() {
         const result=await tableReview(file,worker,text,ocrQualityScore(text)<0.35);
         if(result){
           setReview(result);setManualSupplier(result.supplier);setManualInvoiceNo('');
-          setManualLines(result.items.length?result.items:[{name:'',qty:'',cost:''}]);
+          setManualLines(result.items.length?result.items.map(l=>({...l,name:cleanProduct(l.name)})):[{name:'',qty:'',cost:''}]);
           setOcrText(result.text);setShowManual(true);return;
         }
       }
@@ -468,7 +473,10 @@ finally { setBusy(false); }
               <p>{review.notes}</p>
               <p>{manualLines.length} rows · {incomplete ? 'Missing quantities or prices' :
                 <>Net after discounts ${(reviewCents/100).toFixed(2)}</>}</p>
-              {review.total && reviewCents !== Math.round(+review.total*100) &&
+              <label>Document date <input type="date" value={review.date??''} onChange={e=>setReview({...review,date:e.target.value})}/></label>
+              <label> Document total ($) <input type="number" min="0" step="0.01" value={review.total??''} placeholder={documentTotal||'Not read'} onChange={e=>setReview({...review,total:e.target.value})}/></label>
+              {receipt && !review.total && <p>Calculated from the purchase rows and discounts. Verify the printed total before saving.</p>}
+              {receipt && review.total && reviewCents !== Math.round(+review.total*100) &&
                 <p className="error">The subtotal scan disagrees with the rows. Compare the calculated net to the printed receipt.</p>}
               <p>Product · UPC · quantity · cost each ($) · discount each ($). Check all fields against the original.</p>
             </> : <p className="muted">

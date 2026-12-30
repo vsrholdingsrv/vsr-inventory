@@ -177,6 +177,9 @@ export function invoicesRouter(pool: Pool): Router {
   });
 
 const manualSchema = z.object({
+  invoiceDate: z.iso.date().optional(),
+  totalCents: z.number().int().nonnegative().optional(),
+  subtotalCents: z.number().int().nonnegative().optional(),
   storeId: z.string().uuid(),
   supplier: z.string().min(1).max(120),
   invoiceNumber: z.string().max(60).optional().default(''),
@@ -219,7 +222,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
           body.storeId,
           body.supplier,
           body.invoiceNumber,
-          JSON.stringify({ supplier: body.supplier, invoiceNumber: body.invoiceNumber, lines: body.lines, source: 'manual' }),
+          JSON.stringify({ ...body, source: 'manual' }),
         ],
       );
       const scanId: string = scans[0].id;
@@ -228,6 +231,9 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
         storeId: body.storeId,
         supplier: body.supplier,
         invoiceNumber: body.invoiceNumber,
+        invoiceDate: body.invoiceDate,
+        totalCents: body.totalCents,
+        subtotalCents: body.subtotalCents,
         lines: matched,
       });
       for (const line of matched) {

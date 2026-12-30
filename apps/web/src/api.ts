@@ -544,6 +544,11 @@ export async function importPriceBook(
 /* ------------------------------------------------------------ invoice scan */
 
 interface InvoiceDraftRow {
+  invoiceDate?: string;
+  subtotalCents?: number;
+  totalCents?: number;
+  taxCents?: number;
+  surchargeCents?: number;
   id: string;
   supplier: string;
   invoiceNumber?: string;
@@ -570,6 +575,11 @@ interface InvoiceDraftRow {
 
 function mapInvoiceDraft(row: InvoiceDraftRow): InvoiceDraft {
   return {
+    invoiceDate: row.invoiceDate,
+    subtotalCents: row.subtotalCents ?? undefined,
+    totalCents: row.totalCents ?? row.reconciliation?.expectedTotalCents ?? undefined,
+    taxCents: row.taxCents ?? undefined,
+    surchargeCents: row.surchargeCents ?? undefined,
     id: row.id,
     supplier: row.supplier,
     invoiceNumber: row.invoiceNumber ?? row.invoice_number,
@@ -633,11 +643,12 @@ export async function createManualInvoice(
   invoiceNumber: string,
   lines: { name: string; barcode?: string; qty: number; unitCostCents: number }[],
   storeId?: string,
+  header?: Pick<InvoiceDraft,'invoiceDate'|'subtotalCents'|'totalCents'>,
 ): Promise<InvoiceDraft> {
   const sid = await defaultStoreId(storeId);
   const row = await request<InvoiceDraftRow>('/api/invoices/manual', {
     method: 'POST',
-    body: JSON.stringify({ storeId: sid, supplier, invoiceNumber, lines }),
+    body: JSON.stringify({ ...header, storeId: sid, supplier, invoiceNumber, lines }),
   });
   return mapInvoiceDraft(row);
 }

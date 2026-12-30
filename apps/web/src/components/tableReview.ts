@@ -1,4 +1,34 @@
 import type { Worker } from 'tesseract.js';
+import { BinaryBitmap, HybridBinarizer, RGBLuminanceSource, MultiFormatReader, DecodeHintType, BarcodeFormat } from '@zxing/library';
+
+export function readDate(text:string){
+  const m=text.match(/\b(\d{1,2})[/-](\d{1,2})[/-](20\d\d|\d\d)\b/);
+  if(!m)return;
+  const iso='20'+m[3].slice(-2)+'-'+m[1].padStart(2,'0')+'-'+m[2].padStart(2,'0');
+  const d=new Date(iso);
+  return Number.isFinite(+d)&&d.toISOString().startsWith(iso)?iso:undefined;
+}
+
+export function cleanProduct(s:string){
+  return s.replace(/\bGioves\b/gi,'Gloves').replace(/\bJorgons\b/gi,'Jergens')
+    .replace(/\bVaholine\b/gi,'Valvoline').replace(/Motor O[I1]\b/i,'Motor Oil')
+    .replace(/Secret Sold\b/i,'Secret Solid').replace(/Tums Ura\b/i,'Tums Ultra')
+    .replace(/Vvip Honey/i,'Vip Honey').replace(/JEL MONTE/i,'Del Monte')
+    .replace(/GrapeCup/i,'Grape Cup').replace(/Cheese[dD][r2]\b/i,'Cheesedz')
+    .replace(/Cappucino/i,'Cappuccino').replace(/MARLGOLD728\b/i,'MARLGOLD72B')
+    .replace(/\b(\d{1,2})[o0a][z2]\b/gi,'$1oz').trim();
+}
+
+function decodeStrip(data:ImageData) {
+  const reader=new MultiFormatReader();
+  const gray=new Uint8ClampedArray(data.width*data.height);
+  for(let i=0;i<gray.length;i++)gray[i]=data.data[4*i+1];
+  try{
+    const bitmap=new BinaryBitmap(new HybridBinarizer(new RGBLuminanceSource(gray,data.width,data.height)));
+    const code=reader.decode(bitmap,new Map([[DecodeHintType.POSSIBLE_FORMATS,[BarcodeFormat.UPC_A,BarcodeFormat.EAN_13]]])).getText().replace(/^0(?=\d{12}$)/,'');
+    return validCode(code)&&code.length===12?code:'';
+  }catch{return '';}
+}
 
 export type ReviewItem = {
   name: string;
@@ -8,6 +38,7 @@ export type ReviewItem = {
   discount?: string;
 };
 export type Review = {
+  date?: string;
   supplier: string;
   items: ReviewItem[];
   notes: string;
@@ -94,8 +125,8 @@ export async function tableReview(
   initial: string,
   poor: boolean,
 ): Promise<Review | null> {
-  const united = /UNIT\s+UPC.*CASE.*SRP/i.test(initial);
-  const sams = /sam['’]?s\s*club/i.test(initial);
+  const united = /UNIT\s+UPC.*CASE.*SRP|united custom distribution|description.*\bUPC\b.*\bSRP\b/i.test(initial);
+  const sams = /sam['’]?\s*s\s*club|INST\s+SV.*\d.*-N/i.test(initial);
   if (!united && !sams && !poor && !/final exception/i.test(initial))
     return null;
   const img = await createImageBitmap(file);
@@ -255,7 +286,7 @@ export async function tableReview(
             ? primary
             : alternate;
         const cents = total ? Math.round(Number(total) * 100) : 0;
-        const barcode = l.match(/\b\d{12}\b/)?.[0] ?? '';
+        const barcode = decodeStrip(ctx.getImageData(Math.round(W*k*.5),Math.round((top+i*pitch)*k),Math.round(W*k*.15),Math.round(pitch*k))) || l.match(/\b\d{12}\b/)?.[0] || '';
         return {
           name,
           qty: q,
@@ -266,11 +297,15 @@ export async function tableReview(
           barcode: validCode(barcode) ? barcode : '',
         };
       });
+      const footer=await read(W*.69,top+height,W*.31,H-top-height);
+      const grand=(initial+'\n'+footer).match(/grand\s*total[^\d\n]{0,12}([\d,]+\.\d\d)/i)?.[1] ??
+        footer.match(/grand\s*total\D{0,15}([\d,]+\.\d\d)/i)?.[1];
       return {
         items,
+        total:grand?.replace(/,/g,''),
         supplier: 'United Custom Distribution',
         text:
-          text + '\n' + names + '\n' + amounts.map((a) => a.price).join('\n'),
+          text + '\n' + names + '\n' + amounts.map((a) => a.price).join('\n')+'\n'+footer,
         notes:
           'Partial page. Verify shipped packs against CASE and TOTAL. Convert packs to individual units and costs before receiving a unit UPC. Zero shipments are excluded.',
       };
@@ -358,12 +393,13 @@ export async function tableReview(
       }
       return {
         supplier: "Sam's Club",
+        date:readDate(initial)??readDate(await read(W*.27,0,W*.46,top)),
         items,
         text: text + '\n' + savings,
         notes:
           'Repeated purchases are separate. Verify each discount against the receipt. Item numbers and payment barcodes are not UPCs. Savings rows: ' +
           discounts.join(' / '),
-        total: text.match(/SUBTOTAL\s+([\d,]+\.\d{2})/i)?.[1].replace(/,/g, ''),
+        total: initial.match(/(?:^|\n)\s*TOTAL\s+([\d,]+\.\d{2})/i)?.[1].replace(/,/g, ''),
       };
     }
     for (const angle of /final exception/i.test(initial)
@@ -381,6 +417,7 @@ export async function tableReview(
       if (!items.length) items.push(...parseException(header));
       return {
         supplier: '7-Eleven',
+        date:readDate(header),
         items,
         text: header + '\n' + text,
         notes:
