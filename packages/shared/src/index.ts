@@ -137,6 +137,11 @@ export interface InvoiceDraft {
   storeId: string;
   supplier: string;
   invoiceNumber?: string;
+  invoiceDate?: string;
+  subtotalCents?: number;
+  taxCents?: number;
+  surchargeCents?: number;
+  totalCents?: number;
   status: 'draft' | 'confirmed' | 'voided';
   lines: InvoiceLine[];
   /** Raw OCR text, kept for audit / re-review. */

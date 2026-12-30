@@ -20,6 +20,12 @@ export interface InvoiceLineInput {
 export interface ExtractedInvoice {
   supplier: string;
   invoiceNumber: string;
+  invoiceDate?: string;
+  subtotalCents?: number;
+  taxCents?: number;
+  surchargeCents?: number;
+  totalCents?: number;
+  expectedTotalCents?: number;
   lines: InvoiceLineInput[];
 }
 
@@ -78,7 +84,7 @@ export class SampleInvoiceProvider implements OcrProvider {
  * unit cost = line total / units (discount/deposit already in the total).
  * The 12-digit barcode usually sits on the line under the description.
  */
-export function extractInvoiceHeader(text: string): {
+function extractInvoiceHeaderOriginal(text: string): {
   supplier: string;
   invoiceNumber: string;
 } {
@@ -115,7 +121,7 @@ export function extractInvoiceHeader(text: string): {
  * code; everything between them and the money tail is the description.
  * The item code is optional — OCR often drops or garbles it.
  */
-export function parseOcrRows(rows: string[]): InvoiceLineInput[] {
+function parseOcrRowsOriginal(rows: string[]): InvoiceLineInput[] {
   const SKIP = /^(totals?|discount|invoice|deposit|tax|total due|units picked|number of sku|cases delivered|units delivered|id\s+qty|route:|load sheet|salesman:|cust#|terms:|po#|for billing|your signature|printed signature)/i;
   const lines: InvoiceLineInput[] = [];
   for (let i = 0; i < rows.length; i++) {
@@ -221,6 +227,315 @@ export function parseOcrRows(rows: string[]): InvoiceLineInput[] {
   });
 }
 
+const MONEY_RE = /-?\$?\d{1,3}(?:,\d{3})+\.\d{2}|-?\$?\d+\.\d{2}/g;
+const BARCODE_RE = /\b(\d{12,14})\b/;
+const SKIP_LINE_RE =
+  /^(sub\s*-?\s*total|grand\s+total|total(\s+due)?|balance(\s+due)?|amount\s+due|sales\s+tax|tax|surcharge|fuel\s+(charge|surcharge)|service\s+charge|delivery\s+(fee|charge)|change|cash|visa|master\s?card|amex|debit|credit|tender|payment|#?\s*items?\s+sold|items?\s+sold|thank\s+you|store\s*#|register|operator|cashier|page\s+\d|description\b|item\b.*\b(qty|quantity|cost|price|total)\b|upc\b.*\b(expected|received)\b|final\s+exception|exception\s+report)/i;
+
+function moneyToCents(token: string): number {
+  const neg = token.trim().startsWith('-');
+  const n = Number(token.replace(/[$,\-]/g, ''));
+  if (!Number.isFinite(n)) return 0;
+  return Math.round(n * 100) * (neg ? -1 : 1);
+}
+
+function cleanDescText(raw: string): string {
+  return raw
+    .replace(/[|_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s\-:#*]+/, '')
+    .replace(/[\s\-:#*]+$/, '')
+    .trim();
+}
+
+function plausibleDescription(desc: string): boolean {
+  if (desc.length < 3) return false;
+  const letters = (desc.match(/[A-Za-z]/g) ?? []).length;
+  if (letters < 3) return false;
+  if (SKIP_LINE_RE.test(desc)) return false;
+  // Reject symbol soup from sideways/gibberish OCR.
+  const alnum = (desc.match(/[A-Za-z0-9]/g) ?? []).length;
+  if (alnum / Math.max(desc.length, 1) < 0.55) return false;
+  return true;
+}
+
+export function dedupeInvoiceLines(lines: InvoiceLineInput[]): InvoiceLineInput[] {
+  const seen = new Set<string>();
+  const out: InvoiceLineInput[] = [];
+  for (const line of lines) {
+    const descKey = line.name.toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
+    const key = line.barcode
+      ? `b:${line.barcode}:${line.qty}:${line.unitCostCents}`
+      : `d:${descKey}:${line.qty}:${line.unitCostCents}`;
+    // OCR (notably cloud receipt reads) duplicates whole rows verbatim.
+    // Exact duplicates collapse to one reviewable line; qty stays editable.
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(line);
+  }
+  return out;
+}
+
+interface RowContext { exceptionMode: boolean }
+
+function parseRow(rawLine: string, ctx: RowContext): InvoiceLineInput | null {
+  const line = rawLine.replace(/\s+/g, ' ').trim();
+  if (!line || SKIP_LINE_RE.test(line)) return null;
+  const barcode = line.match(BARCODE_RE)?.[1];
+  const moneyMatches = [...line.matchAll(MONEY_RE)];
+  const moneys = moneyMatches.map((m) => moneyToCents(m[0]));
+
+  if (moneys.length === 0) {
+    // Exception sheet: UPC description Expected NetReceived [Variance]
+    // (no prices). Net received is what actually arrived, so it is qty.
+    const withoutBarcode = barcode ? line.replace(barcode, ' ') : line;
+    const trailing = withoutBarcode.match(/^(.*?)[\s]+(-?\d+(?:\.\d+)?(?:[\s]+-?\d+(?:\.\d+)?)*)$/);
+    if (trailing && (barcode || ctx.exceptionMode)) {
+      const desc = cleanDescText(trailing[1]);
+      const nums = trailing[2].trim().split(/\s+/).map(Number).filter((n) => Number.isFinite(n));
+      if (plausibleDescription(desc) && nums.length >= 1) {
+        let qty = nums[nums.length - 1];
+        if (nums.length >= 3) qty = nums[nums.length - 2]; // expected, received, variance
+        if (qty > 0 && qty <= 100000) {
+          return { barcode, name: desc, qty: Math.round(qty), unitCostCents: 0 };
+        }
+        if (qty === 0) return { barcode, name: desc, qty: 0, unitCostCents: 0 };
+      }
+    }
+    return null;
+  }
+
+  const firstMoneyIdx = moneyMatches[0].index ?? line.length;
+  let descPart = line.slice(0, firstMoneyIdx).trim();
+  if (barcode) descPart = descPart.replace(barcode, ' ').trim();
+  const dist = descPart.match(/^[A-Za-z0-9][A-Za-z0-9-]{2,}\s+(\d{1,4})\s+\d{1,4}\s+(.+)$/);
+  let distQty = 0;
+  if (dist && moneys.length >= 2 && /[A-Za-z]{3}/.test(dist[2])) { distQty = Number(dist[1]); descPart = dist[2]; }
+  // Explicit quantity forms: "2 x ITEM", "ITEM x2", "2 @ 1.99", "ITEM 2 @"
+  let qty = distQty || 1;
+  let qtyExplicit = distQty > 0;
+  const atMatch = descPart.match(/^(.*?)[\s]+(\d{1,4})\s*@\s*$/);
+  const xTail = descPart.match(/^(.*?)[\s]+x\s*(\d{1,4})$/i);
+  const xHead = descPart.match(/^(\d{1,4})\s*x[\s]+(.*)$/i);
+  if (atMatch) { descPart = atMatch[1]; qty = Number(atMatch[2]); qtyExplicit = true; }
+  else if (xTail) { descPart = xTail[1]; qty = Number(xTail[2]); qtyExplicit = true; }
+  else if (xHead) { qty = Number(xHead[1]); descPart = xHead[2]; qtyExplicit = true; }
+
+  if (!qtyExplicit && moneys.length >= 2) {
+    // Table row: description qty cost [SRP] total. Trailing integer before
+    // the first money value is qty. (Single-money receipt rows keep qty 1:
+    // "BASIC BX 10 78.92" is a 10-pack at 78.92, not qty 10.)
+    const tailQty = descPart.match(/^(.*?)[\s]+(\d{1,5})$/);
+    if (tailQty && plausibleDescription(cleanDescText(tailQty[1]))) {
+      descPart = tailQty[1];
+      qty = Number(tailQty[2]);
+      qtyExplicit = true;
+    }
+  }
+  if (!qtyExplicit && barcode && moneys.length >= 2) {
+    const tailQty = descPart.match(/^(.*?)[\s]+(\d{1,5})$/);
+    if (tailQty) { descPart = tailQty[1]; qty = Number(tailQty[2]); }
+  }
+
+  descPart = descPart.replace(/^(sam'?s\s+club|7\s*-?\s*eleven|united\s+custom\s+distribution(\s+llc)?)\s+/i, '').replace(/^\d{1,2}[/-]\d{1,2}[/-](\d{2}|\d{4})\s+/, '');
+  const description = cleanDescText(descPart);
+  if (!plausibleDescription(description)) return null;
+  if (!(qty > 0) || qty > 100000) qty = 1;
+
+  let unitCostCents: number;
+  if (moneys.length === 1) {
+    unitCostCents = qtyExplicit && qty > 1 ? Math.round(moneys[0] / qty) : moneys[0];
+    // "2 @ 1.99" first money is the unit price, not the line total.
+    if (atMatch) unitCostCents = moneys[0];
+  } else {
+    const total = moneys[moneys.length - 1];
+    const first = moneys[0];
+    if (qty > 1 && Math.abs(first * qty - total) <= Math.max(2, total * 0.02)) {
+      unitCostCents = first; // qty cost ... total reconciles
+    } else if (qty > 1 && first >= total) {
+      unitCostCents = Math.round(total / qty);
+    } else {
+      unitCostCents = first; // cost [SRP] total: first money is cost
+    }
+  }
+  if (unitCostCents < 0 || unitCostCents > 500000) return null;
+  return { barcode, name: description, qty: Math.round(qty), unitCostCents };
+}
+
+function mergeWrappedLines(lines: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const cur = lines[i].trim();
+    const next = (lines[i + 1] ?? '').trim();
+    const curHasMoney = MONEY_RE.test(cur); MONEY_RE.lastIndex = 0;
+    const nextStartsMoney = /^-?\$?\d[\d,]*\.\d{2}\b/.test(next) || /^\d{1,5}\s+-?\$?\d[\d,]*\.\d{2}\b/.test(next);
+    if (cur && !curHasMoney && nextStartsMoney && /[A-Za-z]{3}/.test(cur) && !SKIP_LINE_RE.test(cur)) {
+      out.push(`${cur} ${next}`);
+      i++;
+    } else if (cur) out.push(cur);
+  }
+  return out;
+}
+
+function parseGenericRows(rows: string[]): InvoiceLineInput[] {
+  const joined = rows.join('\n');
+  const ctx = { exceptionMode: /exception|net\s+received/i.test(joined) };
+  const lines: InvoiceLineInput[] = [];
+  for (const row of mergeWrappedLines(rows)) {
+    const onlyBarcode = row.trim().match(/^\d{12,14}$/)?.[0];
+    if (onlyBarcode && lines.length && !lines[lines.length - 1].barcode) { lines[lines.length - 1].barcode = onlyBarcode; continue; }
+    const parsed = parseRow(row, ctx);
+    if (parsed) lines.push(parsed);
+  }
+  return dedupeInvoiceLines(lines);
+}
+
+const KNOWN_SUPPLIERS: Array<[RegExp, string]> = [
+  [/united\s+custom\s+distribution/i, 'United Custom Distribution'],
+  [/sam'?s\s+club|\bsam'?s\b/i, "Sam's Club"],
+  [/7\s*-?\s*eleven/i, '7-ELEVEN'],
+  [/\bcostco\b/i, 'Costco'],
+  [/\bwalmart\b/i, 'Walmart'],
+  [/\bsysco\b/i, 'Sysco'],
+  [/\bus\s*foods\b/i, 'US Foods'],
+  [/core\s*-?\s*mark/i, 'Core-Mark'],
+  [/\bmclane\b/i, 'McLane'],
+  [/\bpepsico\b|\bpepsi\b/i, 'Pepsi'],
+  [/coca\s*-?\s*cola/i, 'Coca-Cola'],
+];
+
+function extractSupplier(text: string, lines: string[]): string {
+  for (const [re, name] of KNOWN_SUPPLIERS) if (re.test(text)) return name;
+  for (const line of lines.slice(0, 20)) {
+    if (/(distribution|wholesale|beverage|company|inc\.?|llc|corp\.?|club|store|market|supply|foods?)/i.test(line)
+      && /[A-Za-z]{3}/.test(line) && line.length <= 90 && !/invoice|date|total|exception/i.test(line)) {
+      return cleanDescText(line.replace(/\b\d{3,}.*$/, '')) || 'Unknown supplier';
+    }
+  }
+  for (const line of lines.slice(0, 8)) {
+    const c = cleanDescText(line);
+    if (c.length >= 3 && c.length <= 60 && /[A-Za-z]{3}/.test(c)
+      && !/invoice|receipt|exception|date|total|page|store\s*#/i.test(c)
+      && !/^\d/.test(c)) return c;
+  }
+  return 'Unknown supplier';
+}
+
+function extractInvoiceNumber(text: string): string | undefined {
+  const patterns = [
+    /(?:invoice|inv|document|order|receipt|transaction|ticket)\s*(?:no\.?|number|#)?\s*[:#]?\s*([A-Za-z0-9][A-Za-z0-9-]{2,})/i,
+    /(?:invoice|inv)\s*#\s*([A-Za-z0-9][A-Za-z0-9-]{2,})/i,
+  ];
+  for (const re of patterns) {
+    const m = text.match(re);
+    if (m && !/^\d{1,2}[/-]\d{1,2}/.test(m[1]) && !/^(date|total|page)$/i.test(m[1])) return m[1];
+  }
+  return undefined;
+}
+
+function extractDate(text: string): string | undefined {
+  const iso = text.match(/\b(20\d{2})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b/);
+  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+  const slash = text.match(/\b(0?[1-9]|1[0-2])[/-](0?[1-9]|[12]\d|3[01])[/-](\d{2}|20\d{2})\b/);
+  if (slash) {
+    const y = slash[3].length === 2 ? `20${slash[3]}` : slash[3];
+    return `${y}-${slash[1].padStart(2, '0')}-${slash[2].padStart(2, '0')}`;
+  }
+  const months: Record<string, string> = { jan:'01',feb:'02',mar:'03',apr:'04',may:'05',jun:'06',jul:'07',aug:'08',sep:'09',oct:'10',nov:'11',dec:'12' };
+  const named = text.match(/\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2}),?\s+(20\d{2})\b/i);
+  if (named) return `${named[3]}-${months[named[1].slice(0,3).toLowerCase()]}-${named[2].padStart(2,'0')}`;
+  return undefined;
+}
+
+export interface InvoiceHeader {
+  supplier: string;
+  invoiceNumber: string;
+  invoiceDate?: string;
+  subtotalCents?: number;
+  taxCents?: number;
+  surchargeCents?: number;
+  totalCents?: number;
+  expectedTotalCents?: number;
+}
+
+export function extractInvoiceHeader(text: string): InvoiceHeader {
+  const raw = text ?? '';
+  const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  let subtotalCents: number | undefined;
+  let taxCents: number | undefined;
+  let surchargeCents: number | undefined;
+  const totalCandidates: number[] = [];
+  for (const line of lines) {
+    const moneys = [...line.matchAll(MONEY_RE)].map((m) => moneyToCents(m[0]));
+    if (!moneys.length) continue;
+    const amount = moneys[moneys.length - 1];
+    if (/sub\s*-?\s*total/i.test(line)) subtotalCents = amount;
+    else if (/surcharge|fuel\s+(charge|surcharge)|service\s+charge/i.test(line)) surchargeCents = amount;
+    else if (/\b(sales\s+)?tax\b/i.test(line) && !/taxable/i.test(line)) taxCents = amount;
+    else if (/grand\s+total|total\s+due|balance\s+due|amount\s+due|^total\b|\btotal\s*[:$]/i.test(line)) totalCandidates.push(amount);
+  }
+  let totalCents: number | undefined;
+  if (totalCandidates.length) {
+    const expected = (subtotalCents ?? 0) + (taxCents ?? 0) + (surchargeCents ?? 0);
+    // OCR misreads totals (e.g. 1,187.79 / 1,167.79 for 1,157.79) and
+    // duplicates total rows: prefer a candidate that reconciles with
+    // subtotal+tax+surcharge, then the most frequent, then the last.
+    totalCents = expected > 0
+      ? totalCandidates.find((c) => Math.abs(c - expected) <= 2)
+      : undefined;
+    if (totalCents === undefined) {
+      const counts = new Map<number, number>();
+      for (const c of totalCandidates) counts.set(c, (counts.get(c) ?? 0) + 1);
+      totalCents = [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+      if (counts.get(totalCents) === 1) totalCents = totalCandidates[totalCandidates.length - 1];
+    }
+  } else if (subtotalCents !== undefined) {
+    totalCents = subtotalCents + (taxCents ?? 0) + (surchargeCents ?? 0);
+  }
+  return {
+    supplier: extractSupplier(raw, lines),
+    invoiceNumber: extractInvoiceNumber(raw) ?? '',
+    invoiceDate: extractDate(raw),
+    subtotalCents, taxCents, surchargeCents, totalCents,
+    expectedTotalCents: totalCents,
+  };
+}
+
+/** 0..1 heuristic: sideways photos OCR as consonant/symbol soup. */
+export function ocrQualityScore(text: string): number {
+  const tokens = (text ?? '').split(/\s+/).filter(Boolean);
+  if (tokens.length < 5) return 0;
+  let good = 0;
+  for (const t of tokens) {
+    if (/^\$?\d[\d,]*\.\d{2}$/.test(t) || /^\d{6,14}$/.test(t)) { good++; continue; }
+    const letters = t.replace(/[^A-Za-z]/g, '');
+    const vowels=(letters.match(/[aeiouAEIOU]/g)??[]).length; if (letters.length >= 3 && vowels/letters.length >= 0.25 && vowels/letters.length <= 0.65) good++;
+    else if (/^(total|tax|qty|upc|invoice|receipt|expected|received)$/i.test(t)) good++;
+  }
+  return good / tokens.length;
+}
+
+export function shouldRetryRotatedOcr(text: string, parsedLineCount: number): boolean {
+  if (parsedLineCount === 0) return true;
+  return ocrQualityScore(text) < 0.35;
+}
+
+
+export function parseOcrRows(rows: string[]): InvoiceLineInput[] {
+  const original = parseOcrRowsOriginal(rows);
+  const generic = parseGenericRows(rows);
+  const joined = rows.join('\n');
+  const receiptOrException = /exception|net\s+received|items\s+sold|sam'?s|7\s*-?\s*eleven/i.test(joined);
+  if (receiptOrException) return generic;
+  if (original.length === 0) return generic.length >= 2 || generic.some((g) => g.barcode) ? generic : [];
+  // Distributor invoice: keep original units/barcodes, add generic rows the
+  // original missed only when they carry a barcode or a table qty+cost+total
+  // shape and are not already represented.
+  for (const g of generic) { if (!g.barcode) continue; const o = original.find((x) => !x.barcode && x.name.split(' ').slice(0,2).join(' ').toUpperCase() === g.name.split(' ').slice(0,2).join(' ').toUpperCase()); if (o) o.barcode = g.barcode; }
+  const extra = generic.filter((g) => !original.some((o) => (g.barcode && o.barcode === g.barcode) || o.name.toUpperCase() === g.name.toUpperCase() || (o.name.split(' ').slice(0,2).join(' ').toUpperCase() === g.name.split(' ').slice(0,2).join(' ').toUpperCase())));
+  return dedupeInvoiceLines([...original, ...extra.filter((g) => g.barcode || /united\s+custom\s+distribution/i.test(joined))]);
+}
+
 export function parseOcrText(text: string): ExtractedInvoice {
   const { supplier, invoiceNumber } = extractInvoiceHeader(text);
   const rawLines = text
@@ -252,6 +567,7 @@ export function parseOcrText(text: string): ExtractedInvoice {
       continue;
     }
     buf = buf ? `${buf} ${line}` : line;
+    if (/\b\d{12,14}\b/.test(line) && !/\d+\.\d{2}/.test(line)) flush();
     // A decimal size ("8.40Z") is not money — without the guard the
     // description line flushes early and its money line parses alone.
     if (/\d+\.\d{2}(?![A-Za-z])/.test(line)) flush();
@@ -265,7 +581,7 @@ export function parseOcrText(text: string): ExtractedInvoice {
       'No invoice lines could be read from this photo. Try a closer, well-lit shot of the full invoice, or enter the lines manually.',
     );
   }
-  return { supplier, invoiceNumber, lines };
+  return { ...extractInvoiceHeader(text), lines };
 }
 
 export interface Reconciliation {
@@ -385,6 +701,11 @@ export interface InvoiceDraft {
   storeId: string;
   supplier: string;
   invoiceNumber: string;
+  invoiceDate?: string;
+  subtotalCents?: number;
+  taxCents?: number;
+  surchargeCents?: number;
+  totalCents?: number;
   status: 'draft' | 'confirmed' | 'void';
   lines: DraftLine[];
 }
@@ -396,6 +717,11 @@ export function createDraft(
     storeId: string;
     supplier: string;
     invoiceNumber: string;
+    invoiceDate?: string;
+    subtotalCents?: number;
+    taxCents?: number;
+    surchargeCents?: number;
+    totalCents?: number;
     lines: MatchedInvoiceLine[];
   },
 ): InvoiceDraft {
@@ -404,6 +730,11 @@ export function createDraft(
     storeId: input.storeId,
     supplier: input.supplier,
     invoiceNumber: input.invoiceNumber,
+    invoiceDate: input.invoiceDate,
+    subtotalCents: input.subtotalCents,
+    taxCents: input.taxCents,
+    surchargeCents: input.surchargeCents,
+    totalCents: input.totalCents,
     status: 'draft',
     lines: input.lines.map((line, i) => ({
       ...line,

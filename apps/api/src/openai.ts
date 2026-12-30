@@ -22,7 +22,7 @@
  * failing the scan.
  */
 
-import type { InvoiceLineInput } from './invoice';
+import { dedupeInvoiceLines, type InvoiceLineInput } from './invoice';
 
 export interface OpenAiInvoiceLine {
   /** Item code printed on the line, e.g. "RB1718" (may be null). */
@@ -40,6 +40,11 @@ export interface OpenAiInvoiceLine {
 }
 
 export interface OpenAiInvoiceRead {
+  invoiceDate?: string;
+  subtotalCents?: number;
+  taxCents?: number;
+  surchargeCents?: number;
+  totalCents?: number;
   supplier: string;
   invoiceNumber: string;
   lines: InvoiceLineInput[];
@@ -107,9 +112,10 @@ export function parseOpenAiInvoiceJson(raw: string): OpenAiInvoiceRead {
     ) {
       unitCostCents = Math.round((l.total * 100) / qty);
     }
-    if (unitCostCents === null || unitCostCents < 5 || unitCostCents > 20000) continue;
+    if (unitCostCents === null) unitCostCents = 0;
+    if (unitCostCents < 0 || unitCostCents > 500000) continue;
     const barcode =
-      typeof l.barcode === 'string' && /^\d{12}$/.test(l.barcode.trim())
+      typeof l.barcode === 'string' && /^\d{12,14}$/.test(l.barcode.trim())
         ? l.barcode.trim()
         : '';
     const name = l.description.trim().replace(/\s+/g, ' ');
@@ -122,7 +128,12 @@ export function parseOpenAiInvoiceJson(raw: string): OpenAiInvoiceRead {
         : 'Unknown supplier',
     invoiceNumber:
       typeof data.invoiceNumber === 'string' ? data.invoiceNumber.trim() : '',
-    lines,
+    lines: dedupeInvoiceLines(lines),
+    invoiceDate: typeof data.invoiceDate === 'string' ? data.invoiceDate : undefined,
+    subtotalCents: typeof data.totals?.subtotal === 'number' ? Math.round(data.totals.subtotal * 100) : undefined,
+    taxCents: typeof data.totals?.tax === 'number' ? Math.round(data.totals.tax * 100) : undefined,
+    surchargeCents: typeof data.totals?.surcharge === 'number' ? Math.round(data.totals.surcharge * 100) : undefined,
+    totalCents: typeof data.totals?.invoiceTotal === 'number' ? Math.round(data.totals.invoiceTotal * 100) : undefined,
     expectedTotalCents:
       typeof data.totals?.invoiceTotal === 'number'
         ? Math.round(data.totals.invoiceTotal * 100)

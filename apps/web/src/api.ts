@@ -130,6 +130,11 @@ export interface InvoiceDraft {
   id: string;
   supplier: string;
   invoiceNumber?: string;
+  invoiceDate?: string;
+  subtotalCents?: number;
+  taxCents?: number;
+  surchargeCents?: number;
+  totalCents?: number;
   lines: InvoiceLine[];
   createdAt: string;
   reconciliation?: Reconciliation;

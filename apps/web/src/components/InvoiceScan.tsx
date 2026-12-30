@@ -27,7 +27,10 @@ import {
 async function preprocessImage(file: File): Promise<{ blob: Blob; width: number; height: number }> {
   const url = URL.createObjectURL(file);
   try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    // Respect EXIF orientation so portrait phone photos are upright.
+    let bitmap: ImageBitmap | null = null;
+    try { bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch { bitmap = null; }
+    const img = bitmap ?? await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
       el.onload = () => resolve(el);
       el.onerror = () => reject(new Error('Could not load the invoice photo.'));
@@ -112,12 +115,35 @@ function groupWordsIntoRows(tsv: string, imageHeight: number): string[] {
     .filter(Boolean);
 }
 
+function ocrQualityScore(text: string): number {
+  const tokens = text.split(/\s+/).filter(Boolean);
+  if (tokens.length < 5) return 0;
+  let good = 0;
+  for (const t of tokens) {
+    if (/^\$?\d[\d,]*\.\d{2}$/.test(t) || /^\d{6,14}$/.test(t)) { good++; continue; }
+    const letters = t.replace(/[^A-Za-z]/g, '');
+    if (letters.length >= 3 && /[aeiouAEIOU]/.test(letters)) good++;
+  }
+  return good / tokens.length;
+}
+async function rotateBlob(blob: Blob, degrees: 90 | 270): Promise<Blob> {
+  const bmp = await createImageBitmap(blob);
+  const canvas = document.createElement('canvas');
+  canvas.width = bmp.height; canvas.height = bmp.width;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return blob;
+  ctx.translate(canvas.width / 2, canvas.height / 2);
+  ctx.rotate((degrees * Math.PI) / 180);
+  ctx.drawImage(bmp, -bmp.width / 2, -bmp.height / 2);
+  return new Promise((resolve) => canvas.toBlob((b) => resolve(b ?? blob), 'image/jpeg', 0.92));
+}
 export default function InvoiceScan() {
   const [draft, setDraft] = useState<InvoiceDraft | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [cloudRead, setCloudRead] = useState(false);
+  const [confirmingDiscard, setConfirmingDiscard] = useState(false);
+  const [cloudRead, setCloudRead] = useState(true); // cloud ON by default; uncheck for on-device only
   const [ocrStatus, setOcrStatus] = useState<string | null>(null);
   const [ocrText, setOcrText] = useState<string | null>(null);
   const [showManual, setShowManual] = useState(false);
@@ -201,7 +227,7 @@ export default function InvoiceScan() {
     let worker: Awaited<ReturnType<typeof createWorker>> | null = null;
     try {
       setOcrStatus('Cleaning up the photo…');
-      const clean = await preprocessImage(file);
+      let clean = await preprocessImage(file);
       setOcrStatus('Reading the invoice photo…');
       let text = '';
       let rows: string[] = [];
@@ -227,7 +253,21 @@ export default function InvoiceScan() {
         typeof data.tsv === 'string' && clean.height > 0
           ? groupWordsIntoRows(data.tsv, clean.height)
           : [];
-      } catch {
+              if (ocrQualityScore(text) < 0.35) {
+          for (const deg of [90, 270] as const) {
+            setOcrStatus('Photo looks sideways - retrying rotated...');
+            const rotated = await rotateBlob(clean.blob, deg);
+            const r = await worker.recognize(rotated, {}, { text: true, tsv: true });
+            const rText = r.data.text ?? '';
+            if (ocrQualityScore(rText) > ocrQualityScore(text)) {
+              clean = { blob: rotated, width: clean.height, height: clean.width };
+              text = rText; setOcrText(text);
+              rows = typeof r.data.tsv === 'string' ? groupWordsIntoRows(r.data.tsv, clean.height) : [];
+              if (ocrQualityScore(text) >= 0.35) break;
+            }
+          }
+        }
+} catch {
         // The server can still read the cleaned image when the browser worker fails.
         setOcrStatus('Trying the server reader…');
       }
@@ -235,7 +275,17 @@ export default function InvoiceScan() {
       if (!cloudRead && !rows.length && !text.trim()) {
         throw new Error('No text was readable. Try a clearer photo, paste invoice text, or enter the lines manually.');
       }
-      const created = await scanInvoice(cloudRead ? clean.blob : null, undefined, text, rows.length ? rows : undefined);
+      let created;
+      try { created = await scanInvoice(cloudRead ? clean.blob : null, undefined, text, rows.length ? rows : undefined); }
+      catch (scanErr) {
+        if (!cloudRead) throw scanErr;
+        let lastErr: unknown = scanErr; created = undefined;
+        for (const deg of [90, 270] as const) {
+          setOcrStatus('No lines read - retrying photo rotated...');
+          try { created = await scanInvoice(await rotateBlob(clean.blob, deg), undefined, '', undefined); break; } catch (e) { lastErr = e; }
+        }
+        if (!created) throw lastErr;
+      }
       setDraft(created);
       // Show the text the server's reader actually used — not the phone's
       // own read, which is only the fallback.
@@ -277,7 +327,6 @@ export default function InvoiceScan() {
 
   async function discardDraft() {
 if (!draft || busy) return;
-if (!window.confirm('Discard this invoice draft? It will be deleted and will not post any stock or costs.')) return;
 setBusy(true); setError(null);
 try { await deleteInvoiceDraft(draft.id); setDraft(null); setMessage('Draft discarded - nothing was posted.'); }
 catch (e) { setError(e instanceof Error ? e.message : 'Could not discard draft'); }
@@ -476,6 +525,7 @@ finally { setBusy(false); }
         <div className="card">
           <h2>
             Draft — {draft.supplier}
+            {(draft.invoiceDate || draft.totalCents !== undefined) && (<p className="muted">{draft.invoiceDate ? `Date ${draft.invoiceDate} ` : ''}{draft.subtotalCents !== undefined ? `Subtotal $${(draft.subtotalCents/100).toFixed(2)} ` : ''}{draft.taxCents !== undefined ? `Tax $${(draft.taxCents/100).toFixed(2)} ` : ''}{draft.surchargeCents !== undefined ? `Surcharge $${(draft.surchargeCents/100).toFixed(2)} ` : ''}{draft.totalCents !== undefined ? `Total $${(draft.totalCents/100).toFixed(2)}` : ''}</p>)}
             {draft.invoiceNumber ? ` · Invoice ${draft.invoiceNumber}` : ''}
           </h2>
           {draft.warnings && draft.warnings.length > 0 && (
@@ -574,8 +624,8 @@ finally { setBusy(false); }
             Unmatched lines are flagged NO MATCH — ADD OR SKIP: they cannot be
             confirmed or posted (the checkbox is disabled). Check the UPC before adding a product. A different barcode cannot be matched by name. Correct the invoice and rescan, or skip the line.
           </p>
-          <button type="button" className="danger" onClick={() => void discardDraft()} disabled={busy}>Discard draft</button>
-<button className="primary" onClick={() => void handlePost()} disabled={busy}>
+          {confirmingDiscard ? (<><span>Discard this draft? </span><button type="button" className="danger" disabled={busy} onClick={() => { setConfirmingDiscard(false); void discardDraft(); }}>Yes, discard</button><button type="button" disabled={busy} onClick={() => setConfirmingDiscard(false)}>Keep draft</button></>) : (<button type="button" className="danger" disabled={busy} onClick={() => setConfirmingDiscard(true)}>Discard draft</button>)}
+<button className="primary" onClick={() => void handlePost()} disabled={busy || draft.lines.filter((l) => l.confirmed).length === 0}>
             {busy ? 'Posting…' : 'Post confirmed lines only'}
           </button>
         </div>

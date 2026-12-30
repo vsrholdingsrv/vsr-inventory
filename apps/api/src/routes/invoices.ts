@@ -141,6 +141,11 @@ export function invoicesRouter(pool: Pool): Router {
           storeId,
           supplier: extracted.supplier,
           invoiceNumber: extracted.invoiceNumber,
+          invoiceDate: extracted.invoiceDate,
+          subtotalCents: extracted.subtotalCents,
+          taxCents: extracted.taxCents,
+          surchargeCents: extracted.surchargeCents,
+          totalCents: extracted.totalCents ?? extracted.expectedTotalCents,
           lines: matched,
         });
         for (const line of matched) {
@@ -294,7 +299,8 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
         })),
         catalog,
       );
-      res.json({ ...scans[0], lines, warnings });
+      const rawHeader = (() => { try { return JSON.parse(scans[0].raw ?? '{}'); } catch { return {}; } })();
+    res.json({ ...scans[0], invoiceDate: rawHeader.invoiceDate, subtotalCents: rawHeader.subtotalCents, taxCents: rawHeader.taxCents, surchargeCents: rawHeader.surchargeCents, totalCents: rawHeader.totalCents ?? rawHeader.expectedTotalCents, lines, warnings });
     } catch (err) {
       next(err);
     }
@@ -430,6 +436,11 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
           storeId: body.storeId,
           supplier: extracted.supplier,
           invoiceNumber: extracted.invoiceNumber,
+          invoiceDate: extracted.invoiceDate,
+          subtotalCents: extracted.subtotalCents,
+          taxCents: extracted.taxCents,
+          surchargeCents: extracted.surchargeCents,
+          totalCents: extracted.totalCents ?? extracted.expectedTotalCents,
           lines: matched,
         });
         for (const line of matched) {
@@ -546,6 +557,11 @@ router.post('/text', async (req: Request, res: Response, next: NextFunction) => 
         storeId: body.storeId,
         supplier: extracted.supplier,
         invoiceNumber: extracted.invoiceNumber,
+        invoiceDate: extracted.invoiceDate,
+        subtotalCents: extracted.subtotalCents,
+        taxCents: extracted.taxCents,
+        surchargeCents: extracted.surchargeCents,
+        totalCents: extracted.totalCents ?? extracted.expectedTotalCents,
         lines: matched,
       });
       for (const line of matched) {
