@@ -88,3 +88,6 @@ it('requires manual correction of conflicting quantities', () => {
     '',
   );
 });
+it('parses delivered/returned exception rows as net', () => {
+  expect(parseException('Coke 12pk delivered 8 returned 2')[0].qty).toBe('6');
+});

@@ -253,7 +253,14 @@ export function parseException(
       .match(
         /^(.+?)\s+(\d{12,14})\s+(\d+|[A-Za-z]{1,2})\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+\d{6,}/,
       );
-    if (!m) return [];
+    if (!m) {
+      const del = line.match(/delivered\D{0,12}(\d+)/i); const ret = line.match(/returned\D{0,12}(\d+)/i);
+      if (!del) return [];
+      const name = line.replace(/delivered\D{0,12}\d+/i,'').replace(/returned\D{0,12}\d+/i,'').replace(/\b\d{12,14}\b/g,'').replace(/\b\d+\b/g,'').replace(/\s+/g,' ').trim();
+      const net = Math.max(0, parseInt(del[1],10) - (ret ? parseInt(ret[1],10) : 0));
+      if (name.replace(/[^a-z]/gi,'').length < 3 || net === 0) return [];
+      return [{ name, barcode: line.match(/\b\d{12,14}\b/)?.[0] ?? '', qty: String(net), cost: '' }];
+    }
     const [, name, code, expected, short, received, damaged, expired, net] = m;
     const checked = codes[index++];
     const barcode =
@@ -615,12 +622,12 @@ export async function tableReview(
           .replace(/,/g, ''),
       };
     }
-    for (const angle of /final exception/i.test(initial)
+    for (const angle of /final exception|delivered.*returned|7-eleven/i.test(initial)
       ? [0]
       : [-93, 87, -90, 90]) {
       draw(angle);
       const header = await read();
-      if (!/final exception|shortage.*check|net rece[iIl]ved/i.test(header))
+      if (!/final exception|delivered.*returned|7-eleven|shortage.*check|net rece[iIl]ved/i.test(header))
         continue;
       const text = await read(W * 0.073, H * 0.276, W * 0.662, H * 0.113);
       await worker.setParameters({ tessedit_char_whitelist: '0123456789' });

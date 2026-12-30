@@ -144,7 +144,7 @@ export default function InvoiceScan() {
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmingDiscard, setConfirmingDiscard] = useState(false);
-  const [cloudRead, setCloudRead] = useState(false);
+  const [cloudRead, setCloudRead] = useState(() => { try { return localStorage.getItem('vsr-cloud-read') !== '0'; } catch { return true; } });
   const [layout,setLayout]=useState('auto');
   const [review,setReview]=useState<Review|null>(null);
   const [verified,setVerified]=useState(false);
@@ -414,7 +414,7 @@ finally { setBusy(false); }
         </p>
         <label style={{display: 'block', marginBottom: 12}}>
           <input type="checkbox" checked={cloudRead} disabled={busy}
-            onChange={e => setCloudRead(e.target.checked)} /> Use cloud reader for this session
+            onChange={e => { setCloudRead(e.target.checked); try { localStorage.setItem('vsr-cloud-read', e.target.checked ? '1' : '0'); } catch {} }} /> Use cloud reader for this session
           (uploads the photo and may incur provider charges)
         </label>
         {!cloudRead && <label>Photo layout <select value={layout} disabled={busy} onChange={e=>setLayout(e.target.value)}>

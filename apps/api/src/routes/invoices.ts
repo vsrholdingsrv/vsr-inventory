@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { readInvoiceWithVision } from '../vision';
 import { readInvoiceWithOpenAi } from '../openai';
 import {
-  cleanInvoiceLines, pricedLineCount, supplementInvoiceLines,
+  cleanInvoiceLines, pricedLineCount, lineSetScore, supplementInvoiceLines,
   confirmLines,
   createDraft,
   extractInvoiceDate,
@@ -156,7 +156,7 @@ export function invoicesRouter(pool: Pool): Router {
             `INSERT INTO invoice_lines
                (invoice_scan_id, product_id, name, barcode, qty, unit_cost_cents, status, confirmed)
              VALUES ($1, $2, $3, $4, $5, $6, $7, FALSE)`,
-            [scanId, line.productId, line.name, line.barcode ?? null, line.qty, line.unitCostCents, line.status],
+            [scanId, line.productId, line.name, line.barcode ?? null, Math.min(100000, Math.max(0, Math.round(line.qty || 0))), Math.min(500000, Math.max(0, Math.round(line.unitCostCents || 0))), line.status],
           );
         }
         return draftShape;
@@ -383,21 +383,23 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
         }
         // Exact-details path, second choice: Google Cloud Vision.
         const visionKey = process.env.GOOGLE_VISION_API_KEY;
-        if (!extracted && body.imageBase64 && visionKey) {
-          try {
-            const vision = await readInvoiceWithVision(body.imageBase64, visionKey);
-            const visionParsed = parseVisionInvoice(vision.text, vision.rows);
-            const visionLines = visionParsed.lines;
-            if (visionLines.length > 0) {
-              extracted = visionParsed;
-              reconText = vision.text;
-              reader = 'vision';
-              rows = vision.rows;
-            }
-          } catch (e) {
-            console.warn('[invoice] Vision read failed, falling back to phone OCR:', e);
+    if (body.imageBase64 && visionKey) {
+      try {
+        const vision = await readInvoiceWithVision(body.imageBase64, visionKey);
+        const visionParsed = parseVisionInvoice(vision.text, vision.rows);
+        const visionLines = visionParsed.lines;
+        if (visionLines.length > 0) {
+          const visionScore = lineSetScore(cleanInvoiceLines(visionLines), visionParsed.totalCents ?? undefined);
+          const currentScore = extracted ? lineSetScore(cleanInvoiceLines(extracted.lines), extracted.totalCents ?? undefined) : -Infinity;
+          if (!extracted || visionScore >= currentScore) {
+            extracted = { ...visionParsed, supplier: visionParsed.supplier ?? extracted?.supplier ?? null, invoiceNumber: visionParsed.invoiceNumber ?? extracted?.invoiceNumber ?? null, totalCents: visionParsed.totalCents ?? extracted?.totalCents ?? undefined, lines: visionLines };
+            reconText = vision.text; reader = 'vision'; rows = vision.rows;
+          } else if (extracted) {
+            extracted = { ...extracted, supplier: extracted.supplier ?? visionParsed.supplier ?? null, invoiceNumber: extracted.invoiceNumber ?? visionParsed.invoiceNumber ?? null, totalCents: extracted.totalCents ?? visionParsed.totalCents ?? undefined };
           }
         }
+      } catch (e) { console.warn('[invoice] Vision read failed, falling back to phone OCR:', e); }
+    }
         if (!extracted) {
           // Rows rebuilt from word positions read the table far better than
           // plain OCR text, which scatters a row's fields across lines.

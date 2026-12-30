@@ -15,6 +15,9 @@ export interface InvoiceLineInput {
   barcode?: string;
   qty: number;
   unitCostCents: number;
+  totalCents?: number;
+  discountCents?: number;
+  note?: string;
 }
 
 export interface ExtractedInvoice {
@@ -659,26 +662,28 @@ export function parseOcrRows(rows: string[]): InvoiceLineInput[] {
 // Rows rebuilt from word positions and raw column-collapsed text fail in
 // different ways; score both line sets and keep the better one instead
 // of trusting rows blindly (raw text was previously header-only).
-function lineSetScore(lines: InvoiceLineInput[], totalCents?: number): number {
+export function lineSetScore(lines: InvoiceLineInput[], totalCents?: number): number {
   if (lines.length === 0) return -999;
-  let s = lines.length * 10; const seen = new Set<string>();
+  let s = new Set(lines.map((l) => l.barcode || l.name.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim())).size * 12; const seen = new Set<string>();
   for (const l of lines) {
     if (l.unitCostCents !== 0) s += 2;
     if (l.barcode) s += 2;
     if (l.name.length > 70 || l.name.split(' ').length > 12) s -= 15;
     if (l.qty > 999) s -= 5;
-    const k = l.name.toUpperCase(); if (seen.has(k)) s -= 10; seen.add(k);
+    const k = l.name.toUpperCase(); if (seen.has(k)) s -= 60; seen.add(k);
   }
   if (totalCents && totalCents > 0) { const sum = lines.reduce((a, l) => a + l.qty * l.unitCostCents, 0); s += Math.abs(sum - totalCents) <= Math.max(200, totalCents * 0.02) ? 60 : -Math.min(40, (Math.abs(sum - totalCents) / totalCents) * 40); }
   return s;
 }
 export function chooseBestLineSet(candidates: InvoiceLineInput[][], totalCents?: number): InvoiceLineInput[] {
-  return candidates.reduce((best, c) => (lineSetScore(c, totalCents) > lineSetScore(best, totalCents) ? c : best), candidates[0] ?? []);
+  const cleaned=candidates.map((c)=>cleanInvoiceLines(c)); return cleaned.reduce((best, c) => (lineSetScore(c, totalCents) > lineSetScore(best, totalCents) ? c : best), cleaned[0] ?? []);
 }
 export function parseVisionInvoice(text: string, rows: string[]): ExtractedInvoice {
   const header = extractInvoiceHeader(text);
   const rawLines = text.split('\n').map((l) => l.trim()).filter(Boolean);
-  const lines = chooseBestLineSet([parseOcrRows(rows), parseOcrRows(rawLines)], header.totalCents);
+  const isException = /exception|net received/i.test(text) || (/delivered/i.test(text) && /returned/i.test(text)) || /7\s*-?\s*eleven/i.test(text);
+  const exceptionLines = isException ? [...rows, ...rawLines].map((r) => { const l = parseExceptionRow(r); return l && l.qty > 0 && !/^(final|exception|upc|description)/i.test(l.name) && (l.barcode || /delivered|returned|net/i.test(r)) ? l : null; }).filter((l): l is InvoiceLineInput => Boolean(l)) : [];
+  const lines = exceptionLines.length >= 2 ? exceptionLines : chooseBestLineSet([parseOcrRows(rows), parseOcrRows(rawLines), exceptionLines], header.totalCents);
   return { ...header, lines: cleanInvoiceLines(lines, { invoiceTotalCents: header.totalCents }) };
 }
 
@@ -1084,7 +1089,7 @@ function normTokens(name: string): string[] {
 
 type CleanableLine = {
   name: string; barcode?: string | null; itemCode?: string | null;
-  qty: number; unitCostCents: number; totalCents?: number | null;
+  qty: number; unitCostCents: number; totalCents?: number | null; discountCents?: number | null; note?: string | null;
 };
 
 function lineTotal(l: CleanableLine): number {
@@ -1146,15 +1151,18 @@ function namesMatch(a: string, b: string): boolean {
   return ta.length >= 2 && tb.length >= 2 && ta[0] === tb[0] && ta[1] === tb[1];
 }
 function isDuplicate(a: CleanableLine, b: CleanableLine): boolean {
+  const core = (n: string) => n.toLowerCase().replace(/^\d+\s+/,'').replace(/\b\d+pk\b/g,'').replace(/[^a-z0-9]+/g,' ').trim();
+  if (a.totalCents && a.totalCents === b.totalCents && core(a.name) && (core(a.name).includes(core(b.name)) || core(b.name).includes(core(a.name)))) return true;
   const money =
     sameMoney(lineTotal(a), lineTotal(b)) ||
     sameMoney(a.unitCostCents, b.unitCostCents) ||
     sameMoney(a.unitCostCents, lineTotal(b)) ||
     sameMoney(lineTotal(a), b.unitCostCents);
-  if (!money) return lineTotal(a) === 0 && lineTotal(b) === 0 && (namesMatch(a.name, b.name) || (!!a.barcode && a.barcode === b.barcode));
+  if (!money) return (lineTotal(a) === 0 && lineTotal(b) === 0 && a.name.trim().toLowerCase() === b.name.trim().toLowerCase()) || (!!a.barcode && a.barcode === b.barcode && namesMatch(a.name, b.name));
   if (a.barcode && b.barcode && a.barcode !== b.barcode) return false;
   if (a.barcode && b.barcode && String(a.barcode) === String(b.barcode)) return true;
   if (a.itemCode && b.itemCode && String(a.itemCode) === String(b.itemCode) && namesMatch(a.name, b.name)) return true;
+  if (!a.unitCostCents && !b.unitCostCents && !a.barcode && !b.barcode) return a.name.trim().toLowerCase() === b.name.trim().toLowerCase();
   return namesMatch(a.name, b.name);
 }
 function lineScore(l: CleanableLine): number {
@@ -1189,14 +1197,15 @@ export function cleanInvoiceLines<T extends CleanableLine>(
     if (SUMMARY_NAME_RE.test(l.name) || SAVINGS_SUMMARY_RE.test(l.name)) continue;
     if (/\b(cases?|pallets?)\b/i.test(l.name) && /\b(total|delivered|count)\b/i.test(l.name)) continue;
     if (HEADER_GARBAGE_RE.test(l.name) && !l.barcode) continue;
+    if (/^(final|exception|upc)\b/i.test(l.name) && !l.barcode) continue;
     if (/\b(eleven|exception)\b/i.test(l.name) && !l.barcode) continue;
     const amt = Math.abs(lineTotal(l));
     // Garbled total-as-line, e.g. Sam's "emit x" at exactly the invoice total.
     if (total && amt === Math.abs(total) && normTokens(l.name).length <= 3 && !/\d/.test(l.name)) continue;
-    if (SAVINGS_LINE_RE.test(l.name) && !SAVINGS_SUMMARY_RE.test(l.name)) {
-      l.unitCostCents = -Math.abs(l.unitCostCents || 0);
-      if (l.totalCents != null) l.totalCents = -Math.abs(l.totalCents);
-      if (!l.qty) l.qty = 1;
+    if (SAVINGS_LINE_RE.test(l.name) || l.unitCostCents < 0 || (l.totalCents ?? 0) < 0 || (l.discountCents ?? 0) > 0) {
+      const amt = Math.abs(l.discountCents || l.totalCents || l.unitCostCents * Math.max(1, l.qty || 1));
+      l.discountCents = Math.min(5000000, Math.round(amt)); l.unitCostCents = 0; l.totalCents = 0; l.qty = 1;
+      l.note = l.note ?? `Discount $${(l.discountCents / 100).toFixed(2)}`;
     }
     const dupIdx = kept.findIndex((k) => isDuplicate(k, l));
     if (dupIdx >= 0) {
@@ -1212,7 +1221,8 @@ export function cleanInvoiceLines<T extends CleanableLine>(
     }
     kept.push(l);
   }
-  return kept.some((l) => (l.qty ?? 0) > 0) ? kept : [];
+  for (const l of kept) { l.qty=Math.min(100000,Math.max(0,Math.round(Number(l.qty)||0))); l.unitCostCents=Math.min(500000,Math.max(0,Math.round(Number(l.unitCostCents)||0))); if(l.totalCents!=null) l.totalCents=Math.min(10000000,Math.max(0,Math.round(Number(l.totalCents)||0))); }
+  return kept;
 }
 
 const EXCEPTION_HEADER_WORDS = new Set([
@@ -1246,12 +1256,17 @@ function parseExceptionRow(rawLine: string): InvoiceLineInput | null {
     .filter((w) => /[A-Za-z]/.test(w));
   const name = words.join(' ').trim();
   if (!name || !/[A-Za-z]{3,}/.test(name)) return null;
-  if (!barcode && !netMatch) return null;
+
   let qty: number;
-  if (netMatch) qty = Math.max(0, parseInt(netMatch[1], 10));
-  else if (ints.length >= 3) qty = Math.max(0, ints[ints.length - 2]);
-  else if (ints.length >= 1) qty = Math.max(0, ints[ints.length - 1]);
-  else qty = 0;
+  const delM = line.match(/\b(?:delivered|delivery|received)\D{0,12}(\d+)\b/i); const retM = line.match(/\b(?:returned|returns?|shortage|short)\D{0,12}(\d+)\b/i);
+  if (delM) qty = Math.max(0, parseInt(delM[1], 10) - (retM ? parseInt(retM[1], 10) : 0));
+  else if (netMatch) qty = Math.max(0, parseInt(netMatch[1], 10));
+  else if (ints.length >= 4 && ints[ints.length-4] - ints[ints.length-3] - ints[ints.length-2] === ints[ints.length-1]) qty = ints[ints.length-1];
+  else if (barcode && ints.length === 3) qty = ints[1];
+  else if (ints.length === 2) qty = barcode ? ints[1] : Math.max(0, ints[0] - ints[1]);
+  else if (ints.length === 3) qty = Math.max(0, ints[0] >= ints[1] ? ints[1] - ints[2] : ints[0] - ints[1]);
+  else if (ints.length > 3) qty = ints[ints.length-1];
+  else qty = ints.length ? ints[ints.length-1] : 0;
   return {
     name,
     barcode: barcode ?? undefined,

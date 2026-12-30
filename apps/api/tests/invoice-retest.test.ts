@@ -67,7 +67,7 @@ describe('Dec 29 live retest: Sams savings and totals', () => {
     expect(basic?.qty).toBe(1);
     expect(basic?.unitCostCents).toBe(7892);
     const sv = r.lines.find((l) => /INST SV/i.test(l.name));
-    expect(sv?.unitCostCents).toBeLessThan(0);
+    expect(sv?.unitCostCents).toBe(0); expect(sv?.discountCents).toBeGreaterThan(0);
     expect(r.lines.some((l) => /^instant savings$/i.test(l.name.trim()))).toBe(false);
     expect(r.lines.some((l) => /emit/i.test(l.name))).toBe(false);
   });
@@ -77,7 +77,7 @@ describe('Dec 29 live retest: Sams savings and totals', () => {
       { name: 'S INST SV', qty: 1, unitCostCents: 300, totalCents: 300 },
     ], { invoiceTotalCents: 115779 });
     expect(lines).toHaveLength(1);
-    expect(lines[0].unitCostCents).toBe(-300);
+    expect(lines[0].unitCostCents).toBe(0); expect(lines[0].discountCents).toBe(300);
   });
 });
 
