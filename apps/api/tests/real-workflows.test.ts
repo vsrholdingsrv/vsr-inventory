@@ -213,6 +213,18 @@ it("creates, sells, and settles a lottery pack", async () => {
     (await call(`/api/lottery/packs/${p.data.id}/settle`, "POST", {})).status,
   ).toBe(200);
 });
+it("reopens unposted rows with header, discounts, printed codes and zero receipts", async () => {
+  const r=await call("/api/invoices/manual","POST",{
+    storeId:f.ids.store,supplier:"Review",invoiceDate:"2026-12-29",totalCents:350,
+    lines:[{name:"Tea",qty:2,unitCostCents:175,discountCents:25},
+      {name:"Short",qty:0,unitCostCents:0,missingPrice:true,printedCode:"00049000050103"}]
+  });
+  expect(r.status).toBe(201);
+  const saved=await call("/api/invoices/"+r.data.id,"GET");
+  expect(saved.data).toMatchObject({status:"draft",invoiceDate:"2026-12-29",totalCents:350,
+    lines:[{name:"Tea",discountCents:25,confirmed:false},{qty:0,missingPrice:true,printedCode:"00049000050103",confirmed:false}]});
+  expect(saved.data.raw).toBeUndefined();
+});
 it("keeps invoices draft-only and prevents posting confirmed lines twice", async () => {
   const r = await call("/api/invoices/manual", "POST", {
     storeId: f.ids.store,

@@ -106,6 +106,7 @@ export interface ImportReport {
 }
 
 export interface InvoiceLine {
+  discountCents?:number; missingPrice?:boolean; printedCode?:string;
   id: string;
   barcode: string;
   description: string;
@@ -543,6 +544,13 @@ export async function importPriceBook(
 
 /* ------------------------------------------------------------ invoice scan */
 
+export async function savedDrafts(){
+  const sid=await defaultStoreId();
+  return (await request<{id:string;supplier:string;status:string;created_at:string}[]>('/api/invoices?storeId='+encodeURIComponent(sid))).filter(d=>d.status==='draft');
+}
+export async function reopenDraft(id:string){
+  return mapInvoiceDraft(await request<InvoiceDraftRow>('/api/invoices/'+encodeURIComponent(id)));
+}
 interface InvoiceDraftRow {
   invoiceDate?: string;
   subtotalCents?: number;
@@ -566,6 +574,7 @@ interface InvoiceDraftRow {
     qty: number;
     unitCostCents?: number;
     unit_cost_cents?: number;
+    discountCents?:number; missingPrice?:boolean; printedCode?:string;
     status?: string;
     productId?: string | null;
     product_id?: string | null;
@@ -586,7 +595,7 @@ function mapInvoiceDraft(row: InvoiceDraftRow): InvoiceDraft {
     lines: row.lines.map((l) => ({
       id: l.id,
       barcode: l.barcode ?? '',
-      description: l.name,
+      description: l.name, discountCents:l.discountCents, missingPrice:l.missingPrice, printedCode:l.printedCode,
       qty: l.qty,
       cost: centsToDollars(l.unitCostCents ?? l.unit_cost_cents),
       supplier: row.supplier,

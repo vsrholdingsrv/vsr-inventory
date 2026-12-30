@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { tableReview, validCode, cleanProduct, readCloseup, type Review, type ReviewItem } from './tableReview';
 import { createWorker, PSM } from 'tesseract.js';
 import {
-  createManualInvoice,
+  createManualInvoice, savedDrafts, reopenDraft,
   getSampleInvoice,
   postInvoiceDraft, deleteInvoiceDraft,
   scanInvoice,
@@ -183,17 +183,19 @@ export default function InvoiceScan() {
   const receipt = review?.supplier==="Sam's Club";
   const documentTotal=review?.total || (receipt && !incomplete ? (reviewCents/100).toFixed(2) : '');
 
-  async function handleManual() {
-    if(review && (!verified || manualLines.some(l=>!l.name.trim() || !/^\d+$/.test(l.qty) ||
+  const [history,setHistory]=useState<Awaited<ReturnType<typeof savedDrafts>>>([]);
+  async function handleManual(saveOnly=false) {
+    if(review && !saveOnly && (!verified || manualLines.some(l=>!l.name.trim() || !/^\d+$/.test(l.qty) ||
       (+l.qty>0 && (!/^\d+(\.\d{1,2})?$/.test(l.cost) || (l.discount && (!/^\d+(\.\d{1,2})?$/.test(l.discount)||+l.discount>+l.cost)) ||
       (l.barcode && !validCode(l.barcode))))))){
       setError('Verify all rows, quantities, UPCs and costs. Use zero quantity to skip a row.');return;
     }
+    if(saveOnly && manualLines.some(l=>!l.name.trim() || !/^\d+$/.test(l.qty) || Number(l.cost)<Number(l.discount||0) || (!!l.barcode&&!validCode(l.barcode)))){setError('Check product names, UPCs, quantities and discounts.');return;}
     const lines = manualLines
-      .filter((l) => l.name.trim() && Number(l.qty) > 0)
+      .filter((l) => l.name.trim() && (saveOnly || Number(l.qty) > 0))
       .map((l) => ({
         name: l.name.trim(), barcode: (review ? l.barcode?.trim().replace(/^0{1,2}(?=\d{12}$)/,'') : l.barcode?.trim()) || undefined,
-        qty: Number(l.qty),
+        qty: Number(l.qty), missingPrice:!l.cost, printedCode:l.barcode||undefined, discountCents:Math.round(Number(l.discount||0)*100),
         unitCostCents: Math.round(Number(l.cost || 0) * 100)-Math.round(Number(l.discount||0)*100),
       }));
     if (lines.some(l => l.barcode && !/^\d{12}$/.test(l.barcode))) {
@@ -217,7 +219,7 @@ export default function InvoiceScan() {
         subtotalCents:receipt?reviewCents:undefined
       }));
       setMessage('Manual draft created — review each line before posting.');
-      setReview(null);
+      setHistory([]);setReview(null);
       setManualLines([{name:'',qty:'',cost:''}]);
       setShowManual(false);
     } catch (e) {
@@ -400,6 +402,8 @@ finally { setBusy(false); }
     <div>
       <div className="card">
         <h2>Invoice Scan</h2>
+        <button disabled={busy} onClick={async()=>{try{const list=await savedDrafts();setHistory(list);setMessage(list.length?'Select a draft to reopen.':'No saved drafts.')}catch(e){setError(String(e))}}}>Saved drafts</button>
+        {history.map(d=><div key={d.id}><button disabled={busy} onClick={async()=>{try{setDraft(await reopenDraft(d.id));setHistory([]);setShowManual(false);setMessage('Reopened saved draft.')}catch(e){setError(String(e))}}}>{d.supplier} · {new Date(d.created_at).toLocaleString()} · {d.id.slice(0,8)}</button></div>)}
         <p className="muted">
           Read a photo on this device for free. Only the extracted text and rows are sent
           to your store for matching. Review each line before posting stock.
@@ -569,6 +573,7 @@ finally { setBusy(false); }
               >
                 + Add line
               </button>
+              {review && <button disabled={busy} onClick={()=>void handleManual(true)}>Save draft for later review</button>}
               <button className="primary" onClick={() => void handleManual()} disabled={busy || (!!review && !verified)}>
                 Create draft from these lines
               </button>
@@ -596,9 +601,11 @@ finally { setBusy(false); }
       {draft && (
         <div className="card">
           <h2>
-              Draft - {draft.supplier || 'Invoice'}
+              Draft - {draft.supplier || 'Invoice'} · {draft.id.slice(0,8)}
             <p className="muted">{'Supplier: ' + (draft.supplier || '-') + ' | Date: ' + (draft.invoiceDate || '-') + ' | Invoice #: ' + (draft.invoiceNumber || '-') + ' | Subtotal: ' + (draft.subtotalCents !== undefined ? '$' + (draft.subtotalCents/100).toFixed(2) : '-') + ' | Tax: ' + (draft.taxCents !== undefined ? '$' + (draft.taxCents/100).toFixed(2) : '-') + ' | Total: ' + (draft.totalCents !== undefined ? '$' + (draft.totalCents/100).toFixed(2) : '-')}</p>
             </h2>
+          <button onClick={()=>{setDraft(null);setMessage('Draft remains saved.');setOcrText(null)}}>Close saved draft</button>
+          <p>{draft.lines.length} rows · Discounts ${(draft.lines.reduce((s,l)=>s+(l.discountCents||0)*l.qty,0)/100).toFixed(2)} · Net of priced rows ${draft.lines.reduce((s,l)=>s+l.cost*l.qty,0).toFixed(2)}</p>
           {draft.warnings && draft.warnings.length > 0 && (
             <div className="notice">
               <strong>Check before posting:</strong>
@@ -628,7 +635,7 @@ finally { setBusy(false); }
                 <th>Confirm</th>
                 <th>Barcode / Description</th>
                 <th>Qty</th>
-                <th>Cost</th>
+                <th>Net cost each</th>
                 <th>Supplier</th>
                 <th>Match</th>
               </tr>
@@ -650,7 +657,7 @@ finally { setBusy(false); }
                     </td>
                     <td>
                       <div>{l.description}</div>
-                      <div className="muted">{l.barcode || '—'}</div>
+                      <div className="muted">{l.printedCode || l.barcode || '—'}</div>
                     </td>
                     <td>
                       <input
@@ -666,10 +673,13 @@ finally { setBusy(false); }
                         type="number"
                         min={0}
                         step={0.01}
-                        value={l.cost}
+                        value={l.missingPrice?'':l.cost}
+                        disabled={l.missingPrice}
+                        placeholder="Unpriced"
                         style={{ width: 80 }}
                         onChange={(e) => updateLine(l.id, { cost: Number(e.target.value) })}
                       />
+                      {!!l.discountCents && <div>Gross ${(l.cost+l.discountCents/100).toFixed(2)} · Discount ${(l.discountCents/100).toFixed(2)}</div>}
                     </td>
                     <td>
                       <input

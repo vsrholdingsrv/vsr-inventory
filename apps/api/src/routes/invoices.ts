@@ -188,7 +188,7 @@ const manualSchema = z.object({
       z.object({
         name: z.string().min(1).max(120),
         barcode: z.string().regex(/^\d{12}$/).optional(),
-        qty: z.number().int().min(1),
+        qty: z.number().int().min(0), discountCents:z.number().int().nonnegative().optional(), missingPrice:z.boolean().optional(), printedCode:z.string().regex(/^\d{12,14}$/).optional(),
         unitCostCents: z.number().int().min(0),
       }),
     )
@@ -214,6 +214,8 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
         [req.user?.companyId],
     );
     const matched = matchInvoiceLines(body.lines, catalog);
+    const details: Record<string,unknown> = {};
+    matched.forEach((line,i)=>{if(!line.qty || body.lines[i].missingPrice){line.productId=null;line.status='unmatched';}});
     const draft = await withTransaction(async (client) => {
       const { rows: scans } = await client.query(
         `INSERT INTO invoice_scans (store_id, supplier, invoice_number, status, raw)
@@ -236,14 +238,17 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
         subtotalCents: body.subtotalCents,
         lines: matched,
       });
-      for (const line of matched) {
-        await client.query(
+      for (const [index,line] of matched.entries()) {
+        const inserted=await client.query(
           `INSERT INTO invoice_lines
              (invoice_scan_id, product_id, name, barcode, qty, unit_cost_cents, status, confirmed)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, FALSE)`,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, FALSE) RETURNING id`,
           [scanId, line.productId, line.name, line.barcode ?? null, line.qty, line.unitCostCents, line.status],
         );
+        const {missingPrice,discountCents,printedCode}=body.lines[index];
+        details[inserted.rows[0].id]={missingPrice,discountCents,printedCode,index};
       }
+      await client.query('UPDATE invoice_scans SET raw=$1 WHERE id=$2',[JSON.stringify({...body,details,source:'manual'}),scanId]);
       return draftShape;
     }, pool);
     const { rows: lines } = await pool.query(
@@ -253,7 +258,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
     );
     res.status(201).json({
         ...draft,
-        lines,
+        lines:lines.map(l=>({...l,...(details[l.id] as object)})),
         warnings: await draftWarnings(pool, draft, matched, catalog),
       });
   } catch (err) {
@@ -273,7 +278,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
         return;
       }
       const { rows: scans } = await pool.query(
-        `SELECT id, store_id, supplier, invoice_number, status, created_at, updated_at
+        `SELECT id, store_id, supplier, invoice_number, status, created_at, updated_at, raw
            FROM invoice_scans WHERE id = $1::uuid`,
         [req.params.id],
       );
@@ -308,7 +313,13 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
         })),
         catalog,
       );
-      const rawHeader = (() => { try { return JSON.parse(scans[0].raw ?? '{}'); } catch { return {}; } })();
+      const raw=scans[0].raw;
+      delete scans[0].raw;
+      const rawHeader = typeof raw==='string'?JSON.parse(raw):raw??{};
+      if(rawHeader.details){
+        for(const line of lines) Object.assign(line,rawHeader.details[line.id]);
+        lines.sort((a,b)=>a.index-b.index);
+      }
     res.json({ ...scans[0], invoiceDate: rawHeader.invoiceDate, subtotalCents: rawHeader.subtotalCents, taxCents: rawHeader.taxCents, surchargeCents: rawHeader.surchargeCents, totalCents: rawHeader.totalCents ?? rawHeader.expectedTotalCents, lines, warnings });
     } catch (err) {
       next(err);
