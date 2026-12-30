@@ -590,13 +590,6 @@ finally { setBusy(false); }
         {ocrText && (
           <details style={{ marginTop: 12 }}>
             <summary>What was read from the photo</summary>
-            {draft?.reader && <p className='muted'>Reader used: {draft.reader === 'phone' ? 'phone (device OCR)' : draft.reader === 'vision' ? 'cloud (Google Vision)' : 'cloud (OpenAI)'}</p>} {draft?.reader === 'phone' && (
-              <p className="error" style={{ marginTop: 8 }}>
-                This was read on your phone, not by the cloud reader — the
-                photo could not be read on the server, so check every line
-                carefully before posting.
-              </p>
-            )}
             <pre style={{ whiteSpace: 'pre-wrap', fontSize: 12 }}>{ocrText}</pre>
           </details>
         )}
@@ -609,7 +602,14 @@ finally { setBusy(false); }
             <p className="muted">{'Supplier: ' + (draft.supplier || '-') + ' | Date: ' + (draft.invoiceDate || '-') + ' | Invoice #: ' + (draft.invoiceNumber || '-') + ' | Subtotal: ' + (draft.subtotalCents !== undefined ? '$' + (draft.subtotalCents/100).toFixed(2) : '-') + ' | Tax: ' + (draft.taxCents !== undefined ? '$' + (draft.taxCents/100).toFixed(2) : '-') + ' | Total: ' + (draft.totalCents !== undefined ? '$' + (draft.totalCents/100).toFixed(2) : '-')}</p>
             </h2>
           <button onClick={()=>{setDraft(null);setMessage('Draft remains saved.');setOcrText(null)}}>Close saved draft</button>
-          <p>{draft.lines.length} rows · Discounts ${(draft.lines.reduce((s,l)=>s+(l.discountCents||0)*l.qty,0)/100).toFixed(2)} · Net of priced rows ${draft.lines.reduce((s,l)=>s+l.cost*l.qty,0).toFixed(2)}</p>
+          {draft?.reader && <p className='muted'>Reader used: {draft.reader === 'phone' ? 'phone (device OCR)' : draft.reader === 'vision' ? 'cloud (Google Vision)' : 'cloud (OpenAI)'}</p>} {draft?.reader === 'phone' && (
+              <p className="error" style={{ marginTop: 8 }}>
+                This was read on your phone, not by the cloud reader — the
+                photo could not be read on the server, so check every line
+                carefully before posting.
+              </p>
+            )}
+            <p>{draft.lines.length} rows · Discounts ${(draft.lines.reduce((s,l)=>s+(l.discountCents||0)*l.qty,0)/100).toFixed(2)} · Net of priced rows ${draft.lines.reduce((s,l)=>s+l.cost*l.qty,0).toFixed(2)}</p>
           {draft.warnings && draft.warnings.length > 0 && (
             <div className="notice">
               <strong>Check before posting:</strong>

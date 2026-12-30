@@ -14,7 +14,7 @@ import {
   matchInvoiceLines,
   type DuplicateInvoice,
   type MatchedInvoiceLine,
-  beverageRows, parseOcrRows, parseOcrText,
+  beverageRows, parseOcrRows, parseOcrText, parseVisionInvoice,
   plausibleInvoiceNumber,
   reconcileInvoice,
   SampleInvoiceProvider,
@@ -386,10 +386,10 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
         if (!extracted && body.imageBase64 && visionKey) {
           try {
             const vision = await readInvoiceWithVision(body.imageBase64, visionKey);
-            const visionHeader = extractInvoiceHeader(vision.text);
-            const visionLines = parseOcrRows(vision.rows);
+            const visionParsed = parseVisionInvoice(vision.text, vision.rows);
+            const visionLines = visionParsed.lines;
             if (visionLines.length > 0) {
-              extracted = { ...visionHeader, lines: visionLines };
+              extracted = visionParsed;
               reconText = vision.text;
               reader = 'vision';
               rows = vision.rows;

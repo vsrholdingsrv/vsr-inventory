@@ -379,7 +379,42 @@ function mergeWrappedLines(lines: string[]): string[] {
   return out;
 }
 
-function parseGenericRows(rows: string[]): InvoiceLineInput[] {
+// Vision full text is column-collapsed: it emits one column block after
+// another (all descriptions, then all prices; or UPCs, descriptions,
+// quantities) instead of table rows. Row parsers then see description-
+// only and numeric-only lines and drop almost everything (Sam 3 junk of
+// 18, 7-Eleven exception items missing). Re-zip equal-order column
+// blocks back into rows before parsing. Excess descriptions are header
+// lines above the items (zip from the end); excess numerics are totals
+// below them (zip from the start).
+const HEADERISH_RE = /(custom distribution|united|exception report|invoice|receipt|store\s*#|register|cashier|operator|thank|sub\s*-?\s*total|grand total|total due|sales tax|amount due|balance|items sold|description|expected|received|variance|customer|vendor|supplier|route|salesman|terms|page \d|street|avenue|boulevard|suite|\d{5}(-\d{4})?|\(\d{3}\)|\d{3}[-.]\d{3}[-.]\d{4})/i;
+function isDescOnly(l: string): boolean { return /[A-Za-z]{3}/.test(l) && !/\d+\.\d{2}(?![A-Za-z])/.test(l) && !HEADERISH_RE.test(l) && !SKIP_LINE_RE.test(l) && !SUMMARY_NAME_RE.test(l); }
+function isNumericOnly(l: string): boolean { const t = l.replace(/(cs|ea|pk|bx)/gi, ' ').replace(/[$,]/g, ' ').trim(); return /\d/.test(t) && /^[-\d\s.xX@]+$/.test(t); }
+function isUpcOnly(l: string): boolean { return /^\d{10,14}$/.test(l.trim()); }
+export function reassembleColumnBlocks(rows: string[]): string[] {
+  const lines = rows.map((r) => r.trim()).filter(Boolean);
+  const out: string[] = [];
+  const run = (from: number, pred: (l: string) => boolean) => { let j = from; while (j < lines.length && pred(lines[j])) j++; return j; };
+  let i = 0;
+  while (i < lines.length) {
+    if (isUpcOnly(lines[i])) {
+      const j = run(i, isUpcOnly); const k = run(j, isDescOnly); const m = run(k, (l) => isNumericOnly(l) && !isUpcOnly(l));
+      if (j - i >= 2 && k - j >= 2 && m - k >= 1) { const n = Math.min(j - i, k - j, m - k); for (let x = 0; x < n; x++) out.push(lines[j - n + x] + ' ' + lines[k - n + x] + ' ' + lines[k + x]); i = k + n; continue; }
+    }
+    if (isDescOnly(lines[i])) {
+      const j = run(i, isDescOnly);
+      const ku = run(j, isUpcOnly); const mu = run(ku, (l) => isNumericOnly(l) && !isUpcOnly(l));
+      if (j - i >= 2 && ku - j >= 2 && mu - ku >= 1) { const n = Math.min(j - i, ku - j, mu - ku); for (let x = 0; x < n; x++) out.push(lines[ku - n + x] + ' ' + lines[j - n + x] + ' ' + lines[ku + x]); i = ku + n; continue; }
+      const k = run(j, isNumericOnly);
+      if (j - i >= 2 && k - j >= 2) { const n = Math.min(j - i, k - j); for (let x = 0; x < n; x++) out.push(lines[j - n + x] + ' ' + lines[j + x]); i = j + n; continue; }
+    }
+    out.push(lines[i]); i++;
+  }
+  return out;
+}
+
+function parseGenericRows(rowsIn: string[]): InvoiceLineInput[] {
+  const rows = reassembleColumnBlocks(rowsIn);
   const joined = rows.join('\n');
   const ctx = { exceptionMode: /exception|net\s+received/i.test(joined) };
   const lines: InvoiceLineInput[] = [];
@@ -407,6 +442,12 @@ const KNOWN_SUPPLIERS: Array<[RegExp, string]> = [
 ];
 
 function extractSupplier(text: string, lines: string[]): string {
+  // Column-collapsed headers interleave address/label columns between
+  // the supplier words, so also match on letters-only compact text.
+  const compact = text.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (/\bUNITED\b/i.test(text) && /\bCUSTOM\b/i.test(text) && /\bDISTRIBUTION\b/i.test(text)) return 'United Custom Distribution';
+  if (compact.includes('SAMSCLUB') || compact.includes('SAMCLUB')) return "Sam's Club";
+  if (compact.includes('7ELEVEN')) return '7-ELEVEN';
   for (const [re, name] of KNOWN_SUPPLIERS) if (re.test(text)) return name;
   for (const line of lines.slice(0, 20)) {
     if (/(distribution|wholesale|beverage|company|inc\.?|llc|corp\.?|club|store|market|supply|foods?)/i.test(line)
@@ -434,6 +475,10 @@ function extractInvoiceNumber(text: string): string | undefined {
       if (v) return v;
     }
   }
+  // Column-collapsed header: label column first, values column later,
+  // so scan a window after the label for the first plausible number.
+  const label = text.search(/invoice\s*(no\.?|number|#)?\s*[:#]/i);
+  if (label >= 0) for (const tok of text.slice(label, label + 200).split(/[\s,;]+/)) { if (tok.includes('/')) continue; const v = plausibleInvoiceNumber(tok); if (v && (v.match(/\d/g) ?? []).length >= 5) return v; }
   return undefined;
 }
 
@@ -607,8 +652,34 @@ export function parseOcrRows(rows: string[]): InvoiceLineInput[] {
   // original missed only when they carry a barcode or a table qty+cost+total
   // shape and are not already represented.
   for (const g of generic) { if (!g.barcode) continue; const o = original.find((x) => !x.barcode && x.name.split(' ').slice(0,2).join(' ').toUpperCase() === g.name.split(' ').slice(0,2).join(' ').toUpperCase()); if (o) o.barcode = g.barcode; }
-  const extra = generic.filter((g) => !original.some((o) => (g.barcode && o.barcode === g.barcode) || o.name.toUpperCase() === g.name.toUpperCase() || (o.name.split(' ').slice(0,2).join(' ').toUpperCase() === g.name.split(' ').slice(0,2).join(' ').toUpperCase())));
-  return dedupeInvoiceLines([...original, ...extra.filter((g) => g.barcode || /united\s+custom\s+distribution/i.test(joined))]);
+  const extra = generic.filter((g) => !original.some((o) => (g.barcode && o.barcode === g.barcode) || o.name.toUpperCase() === g.name.toUpperCase() || o.name.split(' ').slice(0, 2).join(' ').toUpperCase() === g.name.split(' ').slice(0, 2).join(' ').toUpperCase() || isDuplicate(o, g)));
+  return cleanInvoiceLines([...original, ...extra.filter((g) => g.barcode || /united\s+custom\s+distribution/i.test(joined))]);
+}
+
+// Rows rebuilt from word positions and raw column-collapsed text fail in
+// different ways; score both line sets and keep the better one instead
+// of trusting rows blindly (raw text was previously header-only).
+function lineSetScore(lines: InvoiceLineInput[], totalCents?: number): number {
+  if (lines.length === 0) return -999;
+  let s = lines.length * 10; const seen = new Set<string>();
+  for (const l of lines) {
+    if (l.unitCostCents !== 0) s += 2;
+    if (l.barcode) s += 2;
+    if (l.name.length > 70 || l.name.split(' ').length > 12) s -= 15;
+    if (l.qty > 999) s -= 5;
+    const k = l.name.toUpperCase(); if (seen.has(k)) s -= 10; seen.add(k);
+  }
+  if (totalCents && totalCents > 0) { const sum = lines.reduce((a, l) => a + l.qty * l.unitCostCents, 0); s += Math.abs(sum - totalCents) <= Math.max(200, totalCents * 0.02) ? 60 : -Math.min(40, (Math.abs(sum - totalCents) / totalCents) * 40); }
+  return s;
+}
+export function chooseBestLineSet(candidates: InvoiceLineInput[][], totalCents?: number): InvoiceLineInput[] {
+  return candidates.reduce((best, c) => (lineSetScore(c, totalCents) > lineSetScore(best, totalCents) ? c : best), candidates[0] ?? []);
+}
+export function parseVisionInvoice(text: string, rows: string[]): ExtractedInvoice {
+  const header = extractInvoiceHeader(text);
+  const rawLines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+  const lines = chooseBestLineSet([parseOcrRows(rows), parseOcrRows(rawLines)], header.totalCents);
+  return { ...header, lines: cleanInvoiceLines(lines, { invoiceTotalCents: header.totalCents }) };
 }
 
 export function parseOcrText(text: string): ExtractedInvoice {

@@ -26,6 +26,7 @@ export interface VisionWord {
   left: number;
   /** Vertical centre in pixels. */
   yc: number;
+  height?: number;
 }
 
 export interface VisionRead {
@@ -73,37 +74,28 @@ interface VisionApiResponse {
  * parseOcrRows then attaches each bare barcode line to the item above
  * it, as the invoice prints it.
  */
-export function groupVisionWords(
-  words: VisionWord[],
-  imageHeight: number,
-): string[] {
-  const tol = Math.max(14, Math.round(imageHeight * 0.0065));
+export function groupVisionWords(words: VisionWord[], imageHeight: number): string[] {
+  // Vision returns words in block/column order (every description, then
+  // every price), not row order. Old grouping took the FIRST row within
+  // tolerance and set its centre to the latest word (reduce ignored its
+  // elements), so the anchor walked down a dense column chaining lines
+  // into one mega-row: Sam 18 items collapsed to 3 junk lines, United
+  // merged into garbled duplicates. Sort by y, keep true mean centre,
+  // join NEAREST row, size tolerance from word height for dense receipts.
+  const heights = words.map((w) => w.height ?? 0).filter((h) => h > 0).sort((a, b) => a - b);
+  const med = heights.length ? heights[Math.floor(heights.length / 2)] : 0;
+  const tol = med > 0 ? Math.max(5, Math.min(Math.max(14, imageHeight * 0.0065), med * 0.62)) : Math.max(8, Math.round(imageHeight * 0.0045));
   const isBarcode = (t: string) => /^\d{12}$/.test(t);
-  const rows: { yc: number; words: { left: number; text: string }[] }[] = [];
-  for (const w of words) {
-    if (isBarcode(w.text)) {
-      rows.push({ yc: w.yc, words: [{ left: w.left, text: w.text }] });
-      continue;
-    }
-    let g = rows.find(
-      (r) => !r.words.every((x) => isBarcode(x.text)) && Math.abs(r.yc - w.yc) <= tol,
-    );
-    if (!g) {
-      g = { yc: w.yc, words: [] };
-      rows.push(g);
-    }
-    g.words.push({ left: w.left, text: w.text });
-    g.yc = g.words.reduce((s) => s + w.yc, 0) / g.words.length;
+  const rows: { yc: number; sumY: number; words: { left: number; text: string }[] }[] = [];
+  for (const w of [...words].sort((a, b) => a.yc - b.yc || a.left - b.left)) {
+    if (isBarcode(w.text)) { rows.push({ yc: w.yc, sumY: w.yc, words: [{ left: w.left, text: w.text }] }); continue; }
+    let best: (typeof rows)[number] | undefined; let bestDist = Infinity;
+    for (const r of rows) { if (r.words.every((x) => isBarcode(x.text))) continue; const d = Math.abs(r.yc - w.yc); if (d <= tol && d < bestDist) { best = r; bestDist = d; } }
+    if (best === undefined) { best = { yc: w.yc, sumY: 0, words: [] }; rows.push(best); }
+    best.words.push({ left: w.left, text: w.text }); best.sumY += w.yc; best.yc = best.sumY / best.words.length;
   }
   rows.sort((a, b) => a.yc - b.yc);
-  return rows
-    .map((r) =>
-      r.words
-        .sort((a, b) => a.left - b.left)
-        .map((w) => w.text)
-        .join(' '),
-    )
-    .filter(Boolean);
+  return rows.map((r) => r.words.sort((a, b) => a.left - b.left).map((w) => w.text).join(' ')).filter(Boolean);
 }
 
 /**
@@ -160,6 +152,7 @@ export async function readInvoiceWithVision(
           text: textOut,
           left: Math.min(...xs),
           yc: (Math.min(...ys) + Math.max(...ys)) / 2,
+          height: Math.max(...ys) - Math.min(...ys),
         });
       }
     }
