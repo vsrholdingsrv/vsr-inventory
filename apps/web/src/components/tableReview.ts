@@ -73,6 +73,10 @@ export function restoreNames(scan: Review, history: InvoiceDraft[]) {
         )
           continue;
         const b = key(l.description);
+        // Two receipt abbreviations can share a price but differ in strength.
+        const strength = a.match(/(\d+)MG?$/)?.[1];
+        const previousStrength = b.match(/(\d+)MG?$/)?.[1];
+        if (strength && previousStrength && strength !== previousStrength) continue;
         if (a.length < 5 || b.length < 5 || a.length > 120) continue;
         if (
           (name.match(/\b\d+(?:\.\d+)?\s*(?:oz|mg|qt|ct|pk)\b/gi) || [])
