@@ -27,6 +27,10 @@ export function validCode(code: string) {
   );
 }
 
+export function savingsMatch(row: string) {
+  return row.match(/\b([A-Z0-9+]+)\s+(?:[~_|:]+\s*)?(\d+\.\d\d)\s*-\s*N/i);
+}
+
 export function parseException(
   text: string,
   codes: string[] = [],
@@ -34,7 +38,7 @@ export function parseException(
   let index = 0;
   return text.split('\n').flatMap((line) => {
     const m = line
-      .replace(/\[\]|\[}|\[\}/g, '0')
+      .replace(/\[(?:\]|}|J)(?=\s)/g, '0')
       .match(
         /^(.+?)\s+(\d{12,14})\s+(\d+|[A-Za-z]{1,2})\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+\d{6,}/,
       );
@@ -145,12 +149,61 @@ export async function tableReview(
         .filter((a) => /\d/.test(a[11]))
         .map((a) => ({ y: (+a[7] + +a[9] / 2) / k, price: a[11] }));
       if (!lines.length) return null;
-      const finalPrice = await read(
+      let finalPrice = await read(
         W * 0.915,
         top + height - (height / lines.length) * 1.23,
         W * 0.085,
         (height / lines.length) * 1.23,
       );
+      // A clipped right edge can cause the OCR engine to discard the last
+      // digit. Isolate the final total and give it a quiet white margin.
+      if (!/\d+\.\d{2}\s*$/.test(finalPrice)) {
+        const strip = document.createElement('canvas');
+        const width = Math.round(canvas.width * 0.085);
+        const h = Math.round(((k * height) / lines.length) * 1.16);
+        strip.width = width + 48;
+        strip.height = h + 32;
+        const pen = strip.getContext('2d')!;
+        pen.fillStyle = 'white';
+        pen.fillRect(0, 0, strip.width, strip.height);
+        pen.drawImage(
+          canvas,
+          canvas.width - width,
+          Math.round((top + height) * k) - h,
+          width,
+          h,
+          24,
+          16,
+          width,
+          h,
+        );
+        const blob = await new Promise<Blob>((resolve, reject) =>
+          strip.toBlob((b) =>
+            b ? resolve(b) : reject(new Error('Image unavailable')),
+          ),
+        );
+        await worker.setParameters({ tessedit_char_whitelist: '0123456789.' });
+        finalPrice = (await worker.recognize(blob)).data.text.trim();
+        if (!/^\d+\.\d{2}$/.test(finalPrice)) {
+          const y = top + height - h / k;
+          const pack = await read(W * 0.65, y, W * 0.1, h / k);
+          const count = lines[lines.length - 1].match(/^(\d+)\s/)?.[1];
+          const price = pack.match(/^\s*(\d+\.\d{2})\s*$/)?.[1];
+          if (price && count) {
+            const computed = (+price * +count).toFixed(2);
+            const printed = amounts[amounts.length - 1];
+            const digits = printed?.price.replace(/\D/g, '');
+            if (
+              printed &&
+              printed.y >= y &&
+              digits.length >= 3 &&
+              computed.replace('.', '').startsWith(digits)
+            )
+              finalPrice = computed;
+          }
+        }
+        await worker.setParameters({ tessedit_char_whitelist: '' });
+      }
       const items = lines.map((l, i) => {
         const zero = lines.findIndex((r) => /^\[/.test(r) && !r.includes('$'));
         const q =
@@ -233,7 +286,7 @@ export async function tableReview(
       const items: ReviewItem[] = rows.map((l) => ({
         name: l
           .replace(/^[^\d]{0,4}\d{5,}\s+/, '')
-          .replace(/\s+\d+[.,]\d\d\s*[^0-9]*$/, ''),
+          .replace(/\s+\d+[.,]\d{1,2}\s*[^0-9]*$/, ''),
         qty: '1',
         cost: l.match(/(\d+\.\d\d)\s*[^0-9]*$/)?.[1] ?? '',
       }));
@@ -269,7 +322,7 @@ export async function tableReview(
         .split('\n')
         .filter((l) => /\d+\.\d\d\s*-\s*N/i.test(l));
       for (const row of discounts) {
-        const m = row.match(/(\S+)\s+(\d+\.\d\d)\s*-\s*N/i);
+        const m = savingsMatch(row);
         if (!m) continue;
         const norm = (s: string) => s.replace(/B/g, '8').replace(/O/g, '0');
         const matches = items.filter((item) => norm(item.name) === norm(m[1]));

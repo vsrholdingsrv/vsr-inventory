@@ -1,5 +1,22 @@
 import { expect, it } from 'vitest';
-import { parseException, validCode } from './components/tableReview';
+import {
+  parseException,
+  validCode,
+  savingsMatch,
+} from './components/tableReview';
+
+it('ignores stray marks between a savings item and its credit', () => {
+  expect(savingsMatch('3 INST SV SAMPLE ~~ 2.20-N')?.slice(1)).toEqual([
+    'SAMPLE',
+    '2.20',
+  ]);
+});
+
+it('checks net received when a printed zero resembles a bracket', () => {
+  expect(
+    parseException('Fruit 036000291452 El 2 2 [J 0 2 12345678')[0].qty,
+  ).toBe('2');
+});
 
 it('checks product code lengths, leading zeros and check digits', () => {
   expect(validCode('00036000291452')).toBe(true);
