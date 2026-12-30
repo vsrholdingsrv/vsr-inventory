@@ -213,7 +213,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
       `SELECT id, name, barcode, cost_cents FROM products WHERE company_id = $1::uuid`,
         [req.user?.companyId],
     );
-    const matched = matchInvoiceLines(body.lines, catalog);
+    body.lines = cleanInvoiceLines(body.lines) as typeof body.lines; const netCents = body.lines.reduce((s, l) => s + l.qty * l.unitCostCents - (l.discountCents ?? 0), 0); if (netCents > 0 && (!body.totalCents || body.totalCents < netCents * 0.5)) body.totalCents = netCents; const matched = matchInvoiceLines(body.lines, catalog);
     const details: Record<string,unknown> = {};
     matched.forEach((line,i)=>{if(!line.qty || body.lines[i].missingPrice){line.productId=null;line.status='unmatched';}});
     const draft = await withTransaction(async (client) => {
