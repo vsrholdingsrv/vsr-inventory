@@ -10,7 +10,12 @@ export function readDate(text:string){
 }
 
 export function cleanProduct(s:string){
-  return s.replace(/\bGioves\b/gi,'Gloves').replace(/\bJorgons\b/gi,'Jergens')
+  return s.replace(/(Fresh\s+\d+\/\d+)\s+(\d)oz/i,'$1.$2oz')
+    .replace(/(T-Shirt.*\/\s*)Get$/i,'$16ct')
+    .replace(/(Valvoline.*\/\s*)Yat$/i,'$11qt')
+    .replace(/(Nyquil.*\/\s*)doz$/i,'$14oz')
+    .replace(/(Motor Oil.*12\s*\/\s*1)$/i,'$1qt')
+    .replace(/\bGioves\b/gi,'Gloves').replace(/\bJorgons\b/gi,'Jergens')
     .replace(/\bVaholine\b/gi,'Valvoline').replace(/Motor O[I1]\b/i,'Motor Oil')
     .replace(/Secret Sold\b/i,'Secret Solid').replace(/Tums Ura\b/i,'Tums Ultra')
     .replace(/Vvip Honey/i,'Vip Honey').replace(/JEL MONTE/i,'Del Monte')
@@ -119,15 +124,28 @@ export function parseException(
 
 // Keep the original image local. Detect the table before applying a layout.
 // Read price columns separately so the barcode bars cannot become prices.
+export async function readCloseup(file:File) {
+  const image=await createImageBitmap(file);
+  try{
+    const canvas=document.createElement('canvas');
+    const scale=Math.min(1,2000/Math.max(image.width,image.height));
+    canvas.width=image.width*scale;canvas.height=image.height*scale;
+    const ctx=canvas.getContext('2d')!;
+    ctx.drawImage(image,0,0,canvas.width,canvas.height);
+    return decodeStrip(ctx.getImageData(0,0,canvas.width,canvas.height));
+  }finally{image.close();}
+}
+
 export async function tableReview(
   file: Blob,
   worker: Worker,
   initial: string,
   poor: boolean,
+  layout='auto',
 ): Promise<Review | null> {
-  const united = /UNIT\s+UPC.*CASE.*SRP|united custom distribution|description.*\bUPC\b.*\bSRP\b/i.test(initial);
-  const sams = /sam['’]?\s*s\s*club|INST\s+SV.*\d.*-N/i.test(initial);
-  if (!united && !sams && !poor && !/final exception/i.test(initial))
+  const united = layout==='united'||(layout==='auto'&&/UNIT\s+UPC.*CASE.*SRP|united custom distribution|description.*\bUPC\b.*\bSRP\b/i.test(initial));
+  const sams = layout==='sams'||(layout==='auto'&&/sam['’]?\s*s\s*club|INST\s+SV.*\d.*-N/i.test(initial));
+  if (layout==='auto' && !united && !sams && !poor && !/final exception/i.test(initial))
     return null;
   const img = await createImageBitmap(file);
   const canvas = document.createElement('canvas');

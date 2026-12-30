@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { tableReview, validCode, cleanProduct, type Review, type ReviewItem } from './tableReview';
+import { tableReview, validCode, cleanProduct, readCloseup, type Review, type ReviewItem } from './tableReview';
 import { createWorker, PSM } from 'tesseract.js';
 import {
   createManualInvoice,
@@ -145,6 +145,7 @@ export default function InvoiceScan() {
   const [busy, setBusy] = useState(false);
   const [confirmingDiscard, setConfirmingDiscard] = useState(false);
   const [cloudRead, setCloudRead] = useState(false);
+  const [layout,setLayout]=useState('auto');
   const [review,setReview]=useState<Review|null>(null);
   const [verified,setVerified]=useState(false);
   const [ocrStatus, setOcrStatus] = useState<string | null>(null);
@@ -271,7 +272,8 @@ export default function InvoiceScan() {
       const { data } = await worker.recognize(clean.blob, {}, { text: true, tsv: true });
       text = data.text ?? '';
       if(!cloudRead){
-        const result=await tableReview(file,worker,text,ocrQualityScore(text)<0.35);
+        const result=await tableReview(file,worker,text,ocrQualityScore(text)<0.35,layout);
+        if(!result && layout!=='auto')throw new Error('Could not locate this table. Take a closer photo or enter the lines manually.');
         if(result){
           setReview(result);setManualSupplier(result.supplier);setManualInvoiceNo('');
           setManualLines(result.items.length?result.items.map(l=>({...l,name:cleanProduct(l.name)})):[{name:'',qty:'',cost:''}]);
@@ -407,6 +409,10 @@ finally { setBusy(false); }
             onChange={e => setCloudRead(e.target.checked)} /> Use cloud reader for this session
           (uploads the photo and may incur provider charges)
         </label>
+        {!cloudRead && <label>Photo layout <select value={layout} disabled={busy} onChange={e=>setLayout(e.target.value)}>
+          <option value="auto">Automatic</option><option value="united">United case table</option>
+          <option value="sams">Sam’s Club receipt</option><option value="exception">7-Eleven exception</option>
+        </select></label>}
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <label className="primary" style={{ cursor: 'pointer', padding: '9px 14px', borderRadius: 6 }}>
             Take photo
@@ -474,7 +480,7 @@ finally { setBusy(false); }
               <p>{manualLines.length} rows · {incomplete ? 'Missing quantities or prices' :
                 <>Net after discounts ${(reviewCents/100).toFixed(2)}</>}</p>
               <label>Document date <input type="date" value={review.date??''} onChange={e=>setReview({...review,date:e.target.value})}/></label>
-              <label> Document total ($) <input type="number" min="0" step="0.01" value={review.total??''} placeholder={documentTotal||'Not read'} onChange={e=>setReview({...review,total:e.target.value})}/></label>
+              <label> Document total ($) <input type="number" min="0" step="0.01" value={review.total??documentTotal} placeholder="Not read" onChange={e=>setReview({...review,total:e.target.value})}/></label>
               {receipt && !review.total && <p>Calculated from the purchase rows and discounts. Verify the printed total before saving.</p>}
               {receipt && review.total && reviewCents !== Math.round(+review.total*100) &&
                 <p className="error">The subtotal scan disagrees with the rows. Compare the calculated net to the printed receipt.</p>}
@@ -516,6 +522,15 @@ finally { setBusy(false); }
                 <input aria-label="UPC (optional)" placeholder="UPC (optional)" inputMode="numeric"
                   value={l.barcode ?? ''} onChange={e => setManualLines(rows => rows.map((r,i) =>
                     i === idx ? {...r, barcode:e.target.value} : r))} />
+                {review && !l.barcode && <label>UPC close-up
+                  <input type="file" accept="image/*" disabled={busy} onChange={async e=>{
+                    const file=e.target.files?.[0];e.target.value='';if(!file)return;
+                    setError(null);setVerified(false);
+                    const code=await readCloseup(file).catch(()=> '');
+                    if(!code){setError('Could not verify this UPC. Try a sharper close-up of one barcode.');return;}
+                    setManualLines(rows=>rows.map(row=>row===l?{...row,barcode:code}:row));setVerified(false);
+                  }}/>
+                </label>}
                 <input
                   type="number"
                   min={0}
