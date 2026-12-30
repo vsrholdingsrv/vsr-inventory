@@ -386,10 +386,10 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
         if (!extracted && body.imageBase64 && visionKey) {
           try {
             const vision = await readInvoiceWithVision(body.imageBase64, visionKey);
-            const { supplier, invoiceNumber } = extractInvoiceHeader(vision.text);
+            const visionHeader = extractInvoiceHeader(vision.text);
             const visionLines = parseOcrRows(vision.rows);
             if (visionLines.length > 0) {
-              extracted = { supplier, invoiceNumber, lines: visionLines };
+              extracted = { ...visionHeader, lines: visionLines };
               reconText = vision.text;
               reader = 'vision';
               rows = vision.rows;
@@ -405,8 +405,8 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
           if (body.ocrRows && body.ocrRows.length > 0) {
             const rowsText = body.ocrRows.join('\n');
             const plain = body.ocrText ?? '';
-            const plainItems = beverageRows(plain.split(/\r?\n/));
-            const grouped = beverageRows(body.ocrRows);
+            const plainBeverage = beverageRows(plain.split(/\r?\n/)); const plainItems = plainBeverage?.length ? plainBeverage : null;
+            const groupedBeverage = beverageRows(body.ocrRows); const grouped = groupedBeverage?.length ? groupedBeverage : null;
             const usePlain = plainItems !== null && plainItems.length >= (grouped?.length ?? 0);
             const selected = usePlain ? plain : rowsText;
             extracted = {
@@ -447,12 +447,11 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
       // Sam's regression: AI/vision may return only garbage $0 header
     // fragments; that must not block OCR receipt items. Supplement from
     // phone OCR whenever priced lines are implausibly few.
-    const current = extracted; if (current && pricedLineCount(cleanInvoiceLines(current.lines.map((l: any) => ({ ...l })), { invoiceTotalCents: current.totalCents })) < 3) {
+    const current = extracted; if (current && pricedLineCount(cleanInvoiceLines(current.lines.map((l: any) => ({ ...l })), { invoiceTotalCents: current.totalCents })) <= 3) {
       const phoneRows: string[] = Array.isArray((body as any).ocrRows) && (body as any).ocrRows.length
         ? (body as any).ocrRows.map(String)
         : String((body as any).ocrText ?? '').split(/\r?\n/);
-      if (phoneRows.some((r) => r.trim()) && !beverageRows(reconText.split(/\r?\n/)) &&
-          !(body.ocrRows?.length && reconText === body.ocrText && reconText !== phoneRows.join('\n'))) {
+      if (phoneRows.some((r) => r.trim()) && !(body.ocrRows?.length && reconText === body.ocrText && reconText !== phoneRows.join('\n'))) {
         const extra = parseOcrText(phoneRows.join('\n'));
         if (extra.lines.length) {
           extracted = { ...current, invoiceDate: current.invoiceDate ?? extra.invoiceDate,
@@ -465,7 +464,9 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
         }
       }
     }
-    if (!extracted) throw new Error('no invoice lines extracted');
+    const reconHeader = extractInvoiceHeader(reconText);
+if (extracted) extracted = { ...extracted, supplier: extracted.supplier || reconHeader.supplier, invoiceNumber: extracted.invoiceNumber || reconHeader.invoiceNumber, invoiceDate: extracted.invoiceDate || reconHeader.invoiceDate, subtotalCents: extracted.subtotalCents ?? reconHeader.subtotalCents, taxCents: extracted.taxCents ?? reconHeader.taxCents, surchargeCents: extracted.surchargeCents ?? reconHeader.surchargeCents, totalCents: extracted.totalCents ?? reconHeader.totalCents };
+if (!extracted) throw new Error('no invoice lines extracted');
     extracted.lines = cleanInvoiceLines(extracted.lines, { invoiceTotalCents: extracted.totalCents });
       extracted.invoiceNumber = plausibleInvoiceNumber(extracted.invoiceNumber) || '';
       extracted.invoiceDate = extractInvoiceDate(extracted.invoiceDate) || extractInvoiceDate(reconText) || undefined;
@@ -477,8 +478,8 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
            VALUES ($1, $2, $3, 'draft', $4) RETURNING id`,
           [
             body.storeId,
-            current.supplier,
-            current.invoiceNumber,
+            extracted.supplier,
+            extracted.invoiceNumber,
             JSON.stringify(extracted),
           ],
         );
@@ -531,7 +532,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
         ],
         // Which reader won, and the exact text it read — the UI shows this
         // (not the phone's own OCR text) in "What was read from the photo".
-        reader,
+        reader, readerLog: reader + ' reader selected',
         rawText: reconText,
         rows,
         reconciliation: reconOverride

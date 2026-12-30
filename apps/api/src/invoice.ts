@@ -651,7 +651,7 @@ export function parseOcrText(text: string): ExtractedInvoice {
   flush();
 
   const lines = /whole foods market/i.test(text) ? parseOcrRows(rawLines)
-    : beverageRows(rawLines) ?? parseOcrRows(logical);
+    : (beverageRows(rawLines)?.length ? beverageRows(rawLines)! : parseOcrRows(logical));
 
   if (lines.length === 0) {
     throw new Error(
@@ -1065,7 +1065,7 @@ function namesMatch(a: string, b: string): boolean {
   // isDuplicate; here a shared distinctive (brand) token plus fuzzy
   // token overlap is enough, e.g. JERGENS ULTRA HEALNG vs Jergens Lotion.
   const shared = [...sa].filter((w) => [...sb].some((x) => tokensFuzzyMatch(w, x)));
-  const distinctive = shared.filter((w) => w.length >= 3 && !GENERIC_TOKENS.has(w));
+  const distinctive = shared.filter((w) => w.length >= 3 && !/\d/.test(w) && !GENERIC_TOKENS.has(w));
   const minSize = Math.min(sa.size, sb.size);
   if (distinctive.length >= 1 && shared.length >= 2) return true;
   if (distinctive.length >= 1 && shared.length >= Math.ceil(minSize / 2)) return true;
@@ -1141,7 +1141,7 @@ export function cleanInvoiceLines<T extends CleanableLine>(
     }
     kept.push(l);
   }
-  return kept;
+  return kept.some((l) => (l.qty ?? 0) > 0) ? kept : [];
 }
 
 const EXCEPTION_HEADER_WORDS = new Set([

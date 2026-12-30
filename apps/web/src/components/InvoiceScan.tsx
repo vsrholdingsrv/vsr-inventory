@@ -590,7 +590,7 @@ finally { setBusy(false); }
         {ocrText && (
           <details style={{ marginTop: 12 }}>
             <summary>What was read from the photo</summary>
-            {draft?.reader === 'phone' && (
+            {draft?.reader && <p className='muted'>Reader used: {draft.reader === 'phone' ? 'phone (device OCR)' : draft.reader === 'vision' ? 'cloud (Google Vision)' : 'cloud (OpenAI)'}</p>} {draft?.reader === 'phone' && (
               <p className="error" style={{ marginTop: 8 }}>
                 This was read on your phone, not by the cloud reader — the
                 photo could not be read on the server, so check every line
