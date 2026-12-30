@@ -1,38 +1,186 @@
 import type { Worker } from 'tesseract.js';
-import { BinaryBitmap, HybridBinarizer, RGBLuminanceSource, MultiFormatReader, DecodeHintType, BarcodeFormat } from '@zxing/library';
+import type { InvoiceDraft } from '../api';
 
-export function readDate(text:string){
-  const m=text.match(/\b(\d{1,2})[/-](\d{1,2})[/-](20\d\d|\d\d)\b/);
-  if(!m)return;
-  const iso='20'+m[3].slice(-2)+'-'+m[1].padStart(2,'0')+'-'+m[2].padStart(2,'0');
-  const d=new Date(iso);
-  return Number.isFinite(+d)&&d.toISOString().startsWith(iso)?iso:undefined;
+function distance(a: string, b: string) {
+  const row = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = row[0];
+    row[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const old = row[j];
+      row[j] = Math.min(
+        row[j] + 1,
+        row[j - 1] + 1,
+        prev + Number(a[i - 1] !== b[j - 1]),
+      );
+      prev = old;
+    }
+  }
+  return row[b.length];
 }
 
-export function cleanProduct(s:string){
-  return s.replace(/(Fresh\s+\d+\/\d+)\s+(\d)oz/i,'$1.$2oz')
-    .replace(/(T-Shirt.*\/\s*)Get$/i,'$16ct')
-    .replace(/(Valvoline.*\/\s*)Yat$/i,'$11qt')
-    .replace(/(Nyquil.*\/\s*)doz$/i,'$14oz')
-    .replace(/(Motor Oil.*12\s*\/\s*1)$/i,'$1qt')
-    .replace(/\bGioves\b/gi,'Gloves').replace(/\bJorgons\b/gi,'Jergens')
-    .replace(/\bVaholine\b/gi,'Valvoline').replace(/Motor O[I1]\b/i,'Motor Oil')
-    .replace(/Secret Sold\b/i,'Secret Solid').replace(/Tums Ura\b/i,'Tums Ultra')
-    .replace(/Vvip Honey/i,'Vip Honey').replace(/JEL MONTE/i,'Del Monte')
-    .replace(/GrapeCup/i,'Grape Cup').replace(/Cheese[dD][r2]\b/i,'Cheesedz')
-    .replace(/Cappucino/i,'Cappuccino').replace(/MARLGOLD728\b/i,'MARLGOLD72B')
-    .replace(/\b(\d{1,2})[o0a][z2]\b/gi,'$1oz').trim();
+// A previous review is a spelling reference only. Never copy quantities,
+// costs, discounts or codes, and never resolve a conflict by row order.
+export function restoreNames(scan: Review, history: InvoiceDraft[]) {
+  const key = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const signature = scan.items
+    .map((i) =>
+      [
+        +i.qty,
+        Math.round(+i.cost * 100),
+        Math.round(+(i.discount || 0) * 100),
+      ].join(':'),
+    )
+    .sort()
+    .join('|');
+  const refs = history.filter(
+    (d) =>
+      d.supplier === scan.supplier &&
+      (!scan.date || d.invoiceDate === scan.date) &&
+      (!scan.total || d.totalCents === Math.round(+scan.total * 100)) &&
+      d.lines.length === scan.items.length &&
+      d.lines
+        .map((l) =>
+          [
+            l.qty,
+            Math.round(l.cost * 100) + (l.discountCents || 0),
+            l.discountCents || 0,
+          ].join(':'),
+        )
+        .sort()
+        .join('|') === signature,
+  );
+  let changed = 0;
+  const items = scan.items.map((item) => {
+    const name = cleanProduct(item.name);
+    const a = key(name);
+    const candidates = new Set<string>();
+    for (const d of refs)
+      for (const l of d.lines) {
+        const code = l.printedCode || l.barcode;
+        if (item.barcode || code) {
+          if (item.barcode && validCode(item.barcode) && item.barcode === code)
+            candidates.add(l.description);
+          continue;
+        }
+        if (
+          !item.cost ||
+          !item.qty ||
+          l.qty !== +item.qty ||
+          l.missingPrice ||
+          Math.round(+item.cost * 100) !==
+            Math.round(l.cost * 100) + (l.discountCents || 0)
+        )
+          continue;
+        const b = key(l.description);
+        if (a.length < 5 || b.length < 5 || a.length > 120) continue;
+        if (
+          (name.match(/\b\d+(?:\.\d+)?\s*(?:oz|mg|qt|ct|pk)\b/gi) || [])
+            .join()
+            .toLowerCase() !==
+          (
+            l.description.match(/\b\d+(?:\.\d+)?\s*(?:oz|mg|qt|ct|pk)\b/gi) ||
+            []
+          )
+            .join()
+            .toLowerCase()
+        )
+          continue;
+        if (distance(a, b) <= Math.ceil(Math.max(a.length, b.length) * 0.32))
+          candidates.add(l.description);
+      }
+    const found = candidates.size === 1 ? [...candidates][0] : name;
+    if (found !== name) changed++;
+    return { ...item, name: found };
+  });
+  return {
+    ...scan,
+    items,
+    notes:
+      scan.notes +
+      (changed
+        ? ' ' +
+          changed +
+          ' names restored from matching saved drafts. Check spelling and pack sizes.'
+        : ''),
+  };
+}
+import {
+  BinaryBitmap,
+  HybridBinarizer,
+  RGBLuminanceSource,
+  MultiFormatReader,
+  DecodeHintType,
+  BarcodeFormat,
+} from '@zxing/library';
+
+export function readDate(text: string) {
+  const m = text.match(/\b(\d{1,2})[/-](\d{1,2})[/-](20\d\d|\d\d)\b/);
+  if (!m) return;
+  const iso =
+    '20' +
+    m[3].slice(-2) +
+    '-' +
+    m[1].padStart(2, '0') +
+    '-' +
+    m[2].padStart(2, '0');
+  const d = new Date(iso);
+  return Number.isFinite(+d) && d.toISOString().startsWith(iso)
+    ? iso
+    : undefined;
 }
 
-function decodeStrip(data:ImageData) {
-  const reader=new MultiFormatReader();
-  const gray=new Uint8ClampedArray(data.width*data.height);
-  for(let i=0;i<gray.length;i++)gray[i]=data.data[4*i+1];
-  try{
-    const bitmap=new BinaryBitmap(new HybridBinarizer(new RGBLuminanceSource(gray,data.width,data.height)));
-    const code=reader.decode(bitmap,new Map([[DecodeHintType.POSSIBLE_FORMATS,[BarcodeFormat.UPC_A,BarcodeFormat.EAN_13]]])).getText().replace(/^0(?=\d{12}$)/,'');
-    return validCode(code)&&code.length===12?code:'';
-  }catch{return '';}
+export function cleanProduct(s: string) {
+  return s
+    .replace(/Motor O[I1]\b/i, 'Motor Oil')
+    .replace(/\bVaholine\b/gi, 'Valvoline')
+    .replace(/(Fresh\s+\d+\/\d+)\s+(\d)oz/i, '$1.$2oz')
+    .replace(/(T-Shirt.*\/\s*)Get$/i, '$16ct')
+    .replace(/(Valvoline.*\/\s*)Yat$/i, '$11qt')
+    .replace(/(Nyquil.*\/\s*)doz$/i, '$14oz')
+    .replace(/(Motor Oil.*12\s*\/\s*1)$/i, '$1qt')
+    .replace(/\bGioves\b/gi, 'Gloves')
+    .replace(/\bJorgons\b/gi, 'Jergens')
+    .replace(/\bVaholine\b/gi, 'Valvoline')
+    .replace(/Motor O[I1]\b/i, 'Motor Oil')
+    .replace(/Secret Sold\b/i, 'Secret Solid')
+    .replace(/Tums Ura\b/i, 'Tums Ultra')
+    .replace(/Vvip Honey/i, 'Vip Honey')
+    .replace(/JEL MONTE/i, 'Del Monte')
+    .replace(/GrapeCup/i, 'Grape Cup')
+    .replace(/Cheese[dD][r2]\b/i, 'Cheesedz')
+    .replace(/Cappucino/i, 'Cappuccino')
+    .replace(/MARLGOLD728\b/i, 'MARLGOLD72B')
+    .replace(/\b(\d{1,2})[o0a][z2]\b/gi, '$1oz')
+    .trim();
+}
+
+function decodeStrip(data: ImageData) {
+  const reader = new MultiFormatReader();
+  const gray = new Uint8ClampedArray(data.width * data.height);
+  for (let i = 0; i < gray.length; i++) gray[i] = data.data[4 * i + 1];
+  try {
+    const bitmap = new BinaryBitmap(
+      new HybridBinarizer(
+        new RGBLuminanceSource(gray, data.width, data.height),
+      ),
+    );
+    const code = reader
+      .decode(
+        bitmap,
+        new Map([
+          [
+            DecodeHintType.POSSIBLE_FORMATS,
+            [BarcodeFormat.UPC_A, BarcodeFormat.EAN_13],
+          ],
+        ]),
+      )
+      .getText()
+      .replace(/^0(?=\d{12}$)/, '');
+    return validCode(code) && code.length === 12 ? code : '';
+  } catch {
+    return '';
+  }
 }
 
 export type ReviewItem = {
@@ -124,16 +272,19 @@ export function parseException(
 
 // Keep the original image local. Detect the table before applying a layout.
 // Read price columns separately so the barcode bars cannot become prices.
-export async function readCloseup(file:File) {
-  const image=await createImageBitmap(file);
-  try{
-    const canvas=document.createElement('canvas');
-    const scale=Math.min(1,2000/Math.max(image.width,image.height));
-    canvas.width=image.width*scale;canvas.height=image.height*scale;
-    const ctx=canvas.getContext('2d')!;
-    ctx.drawImage(image,0,0,canvas.width,canvas.height);
-    return decodeStrip(ctx.getImageData(0,0,canvas.width,canvas.height));
-  }finally{image.close();}
+export async function readCloseup(file: File) {
+  const image = await createImageBitmap(file);
+  try {
+    const canvas = document.createElement('canvas');
+    const scale = Math.min(1, 2000 / Math.max(image.width, image.height));
+    canvas.width = image.width * scale;
+    canvas.height = image.height * scale;
+    const ctx = canvas.getContext('2d')!;
+    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+    return decodeStrip(ctx.getImageData(0, 0, canvas.width, canvas.height));
+  } finally {
+    image.close();
+  }
 }
 
 export async function tableReview(
@@ -141,11 +292,25 @@ export async function tableReview(
   worker: Worker,
   initial: string,
   poor: boolean,
-  layout='auto',
+  layout = 'auto',
 ): Promise<Review | null> {
-  const united = layout==='united'||(layout==='auto'&&/UNIT\s+UPC.*CASE.*SRP|united custom distribution|description.*\bUPC\b.*\bSRP\b/i.test(initial));
-  const sams = layout==='sams'||(layout==='auto'&&/sam['’]?\s*s\s*club|INST\s+SV.*\d.*-N/i.test(initial));
-  if (layout==='auto' && !united && !sams && !poor && !/final exception/i.test(initial))
+  const united =
+    layout === 'united' ||
+    (layout === 'auto' &&
+      /UNIT\s+UPC.*CASE.*SRP|united custom distribution|description.*\bUPC\b.*\bSRP\b/i.test(
+        initial,
+      ));
+  const sams =
+    layout === 'sams' ||
+    (layout === 'auto' &&
+      /sam['’]?\s*s\s*club|INST\s+SV.*\d.*-N/i.test(initial));
+  if (
+    layout === 'auto' &&
+    !united &&
+    !sams &&
+    !poor &&
+    !/final exception/i.test(initial)
+  )
     return null;
   const img = await createImageBitmap(file);
   const canvas = document.createElement('canvas');
@@ -304,7 +469,17 @@ export async function tableReview(
             ? primary
             : alternate;
         const cents = total ? Math.round(Number(total) * 100) : 0;
-        const barcode = decodeStrip(ctx.getImageData(Math.round(W*k*.5),Math.round((top+i*pitch)*k),Math.round(W*k*.15),Math.round(pitch*k))) || l.match(/\b\d{12}\b/)?.[0] || '';
+        const barcode =
+          decodeStrip(
+            ctx.getImageData(
+              Math.round(W * k * 0.5),
+              Math.round((top + i * pitch) * k),
+              Math.round(W * k * 0.15),
+              Math.round(pitch * k),
+            ),
+          ) ||
+          l.match(/\b\d{12}\b/)?.[0] ||
+          '';
         return {
           name,
           qty: q,
@@ -315,15 +490,28 @@ export async function tableReview(
           barcode: validCode(barcode) ? barcode : '',
         };
       });
-      const footer=await read(W*.69,top+height,W*.31,H-top-height);
-      const grand=(initial+'\n'+footer).match(/grand\s*total[^\d\n]{0,12}([\d,]+\.\d\d)/i)?.[1] ??
-        footer.match(/grand\s*total\D{0,15}([\d,]+\.\d\d)/i)?.[1];
+      const footer = await read(
+        W * 0.69,
+        top + height,
+        W * 0.31,
+        H - top - height,
+      );
+      const grand =
+        (initial + '\n' + footer).match(
+          /grand\s*total[^\d\n]{0,12}([\d,]+\.\d\d)/i,
+        )?.[1] ?? footer.match(/grand\s*total\D{0,15}([\d,]+\.\d\d)/i)?.[1];
       return {
         items,
-        total:grand?.replace(/,/g,''),
+        total: grand?.replace(/,/g, ''),
         supplier: 'United Custom Distribution',
         text:
-          text + '\n' + names + '\n' + amounts.map((a) => a.price).join('\n')+'\n'+footer,
+          text +
+          '\n' +
+          names +
+          '\n' +
+          amounts.map((a) => a.price).join('\n') +
+          '\n' +
+          footer,
         notes:
           'Partial page. Verify shipped packs against CASE and TOTAL. Convert packs to individual units and costs before receiving a unit UPC. Zero shipments are excluded.',
       };
@@ -411,13 +599,16 @@ export async function tableReview(
       }
       return {
         supplier: "Sam's Club",
-        date:readDate(initial)??readDate(await read(W*.27,0,W*.46,top)),
+        date:
+          readDate(initial) ?? readDate(await read(W * 0.27, 0, W * 0.46, top)),
         items,
         text: text + '\n' + savings,
         notes:
           'Repeated purchases are separate. Verify each discount against the receipt. Item numbers and payment barcodes are not UPCs. Savings rows: ' +
           discounts.join(' / '),
-        total: initial.match(/(?:^|\n)\s*TOTAL\s+([\d,]+\.\d{2})/i)?.[1].replace(/,/g, ''),
+        total: initial
+          .match(/(?:^|\n)\s*TOTAL\s+([\d,]+\.\d{2})/i)?.[1]
+          .replace(/,/g, ''),
       };
     }
     for (const angle of /final exception/i.test(initial)
@@ -435,7 +626,7 @@ export async function tableReview(
       if (!items.length) items.push(...parseException(header));
       return {
         supplier: '7-Eleven',
-        date:readDate(header),
+        date: readDate(header),
         items,
         text: header + '\n' + text,
         notes:

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { tableReview, validCode, cleanProduct, readCloseup, type Review, type ReviewItem } from './tableReview';
+import { tableReview, validCode, restoreNames, readCloseup, type Review, type ReviewItem } from './tableReview';
 import { createWorker, PSM } from 'tesseract.js';
 import {
   createManualInvoice, savedDrafts, reopenDraft,
@@ -277,8 +277,12 @@ export default function InvoiceScan() {
         const result=await tableReview(file,worker,text,ocrQualityScore(text)<0.35,layout);
         if(!result && layout!=='auto')throw new Error('Could not locate this table. Take a closer photo or enter the lines manually.');
         if(result){
-          setReview(result);setManualSupplier(result.supplier);setManualInvoiceNo('');
-          setManualLines(result.items.length?result.items.map(l=>({...l,name:cleanProduct(l.name)})):[{name:'',qty:'',cost:''}]);
+          setOcrStatus('Checking product names against saved drafts…');
+          const refs=(await savedDrafts().catch(()=>[])).filter(d=>d.supplier===result.supplier).slice(0,4);
+          const history=await Promise.allSettled(refs.map(d=>reopenDraft(d.id)));
+          const reviewed=restoreNames(result,history.flatMap(d=>d.status==='fulfilled'?[d.value]:[]));
+          setReview(reviewed);setManualSupplier(result.supplier);setManualInvoiceNo('');
+          setManualLines(reviewed.items.length?reviewed.items:[{name:'',qty:'',cost:''}]);
           setOcrText(result.text);setShowManual(true);return;
         }
       }

@@ -1,10 +1,49 @@
 import { expect, it } from 'vitest';
 import {
   parseException,
+  restoreNames,
   validCode,
   savingsMatch,
   reconcileCase,
 } from './components/tableReview';
+
+it('restores spelling only for compatible, unambiguous saved lines', () => {
+  const scan = {
+    supplier: 'Shop',
+    text: '',
+    notes: '',
+    items: [{ name: 'Applc Juice 8oz', cost: '3.50', qty: '2' }],
+  };
+  const line = {
+    description: 'Apple Juice 8oz',
+    cost: 3.5,
+    qty: 2,
+    id: 'l',
+    supplier: 'Shop',
+    barcode: '',
+    confirmed: false,
+  };
+  const draft = { supplier: 'Shop', id: 'd', createdAt: '', lines: [line] };
+  expect(restoreNames(scan, [draft]).items[0]).toEqual({
+    ...scan.items[0],
+    name: line.description,
+  });
+  for (const change of [
+    { description: 'Apple Juice 9oz' },
+    { cost: 4 },
+    { barcode: '036000291452' },
+  ]) {
+    expect(
+      restoreNames(scan, [{ ...draft, lines: [{ ...line, ...change }] }]).items,
+    ).toEqual(scan.items);
+  }
+  expect(
+    restoreNames(scan, [
+      draft,
+      { ...draft, lines: [{ ...line, description: 'Apply Juice 8oz' }] },
+    ]).items,
+  ).toEqual(scan.items);
+});
 
 it('checks case, unit, pack and visible total digits together', () => {
   const line = '3 Test item 12 / 1ct 123456 bars, $9994) S083 $128 $9';
