@@ -175,7 +175,7 @@ CREATE TABLE IF NOT EXISTS invoice_lines (
   product_id      UUID REFERENCES products(id) ON DELETE SET NULL,
   name            TEXT NOT NULL,
   barcode         TEXT,
-  qty             INTEGER NOT NULL CHECK (qty > 0),
+  qty             INTEGER NOT NULL CHECK (qty >= 0),
   unit_cost_cents INTEGER NOT NULL CHECK (unit_cost_cents >= 0),
   status          TEXT NOT NULL DEFAULT 'unmatched'
                   CHECK (status IN ('matched', 'unmatched')),
@@ -649,3 +649,14 @@ CREATE TABLE IF NOT EXISTS hosted_checkouts (
   plan text NOT NULL CHECK (plan IN ('core','pro')),
   PRIMARY KEY (store_id, live)
 );
+
+-- Net-0 exception lines (7-Eleven) carry qty 0; allow them so one such
+-- line cannot abort the whole draft. Idempotent on existing databases.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'invoice_lines_qty_check'
+             AND pg_get_constraintdef(oid) NOT LIKE '%>= 0%') THEN
+    ALTER TABLE invoice_lines DROP CONSTRAINT invoice_lines_qty_check;
+    ALTER TABLE invoice_lines ADD CONSTRAINT invoice_lines_qty_check CHECK (qty >= 0);
+  END IF;
+END $$;

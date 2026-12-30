@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { readInvoiceWithVision } from '../vision';
 import { readInvoiceWithOpenAi } from '../openai';
 import {
-  cleanInvoiceLines,
+  cleanInvoiceLines, pricedLineCount, supplementInvoiceLines,
   confirmLines,
   createDraft,
   extractInvoiceDate,
@@ -14,7 +14,7 @@ import {
   matchInvoiceLines,
   type DuplicateInvoice,
   type MatchedInvoiceLine,
-  parseOcrRows,
+  parseOcrRows, parseOcrText,
   plausibleInvoiceNumber,
   reconcileInvoice,
   SampleInvoiceProvider,
@@ -352,8 +352,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
             if (ai.lines.length > 0) {
               extracted = {
                 supplier: ai.supplier,
-                invoiceNumber: ai.invoiceNumber,
-                lines: ai.lines,
+                invoiceNumber: ai.invoiceNumber, invoiceDate: ai.invoiceDate, subtotalCents: ai.subtotalCents, taxCents: ai.taxCents, totalCents: ai.totalCents, lines: ai.lines,
               };
               reader = 'openai';
               reconOverride = {
@@ -420,7 +419,28 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
         `SELECT id, name, barcode, cost_cents FROM products WHERE company_id = $1::uuid`,
         [req.user?.companyId],
       );
-      extracted.lines = cleanInvoiceLines(extracted.lines, { invoiceTotalCents: extracted.totalCents });
+      // Sam's regression: AI/vision may return only garbage $0 header
+    // fragments; that must not block OCR receipt items. Supplement from
+    // phone OCR whenever priced lines are implausibly few.
+    const current = extracted; if (current && pricedLineCount(cleanInvoiceLines(current.lines.map((l: any) => ({ ...l })), { invoiceTotalCents: current.totalCents })) < 3) {
+      const phoneRows: string[] = Array.isArray((body as any).ocrRows) && (body as any).ocrRows.length
+        ? (body as any).ocrRows.map(String)
+        : String((body as any).ocrText ?? '').split(/\r?\n/);
+      if (phoneRows.some((r) => r.trim())) {
+        const extra = parseOcrText(phoneRows.join('\n'));
+        if (extra.lines.length) {
+          extracted = { ...current, invoiceDate: current.invoiceDate ?? extra.invoiceDate,
+            subtotalCents: current.subtotalCents ?? extra.subtotalCents,
+            taxCents: current.taxCents ?? extra.taxCents,
+            totalCents: current.totalCents ?? extra.totalCents,
+            supplier: current.supplier ?? extra.supplier,
+            invoiceNumber: current.invoiceNumber ?? extra.invoiceNumber,
+            lines: supplementInvoiceLines(current.lines as any, extra.lines as any, { invoiceTotalCents: current.totalCents ?? extra.totalCents }) } as any;
+        }
+      }
+    }
+    if (!extracted) throw new Error('no invoice lines extracted');
+    extracted.lines = cleanInvoiceLines(extracted.lines, { invoiceTotalCents: extracted.totalCents });
       extracted.invoiceNumber = plausibleInvoiceNumber(extracted.invoiceNumber) || '';
       extracted.invoiceDate = extractInvoiceDate(extracted.invoiceDate) || extractInvoiceDate(reconText) || undefined;
       const matched = matchInvoiceLines(extracted.lines, catalog);
@@ -431,8 +451,8 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
            VALUES ($1, $2, $3, 'draft', $4) RETURNING id`,
           [
             body.storeId,
-            extracted.supplier,
-            extracted.invoiceNumber,
+            current.supplier,
+            current.invoiceNumber,
             JSON.stringify(extracted),
           ],
         );

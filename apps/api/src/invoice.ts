@@ -806,7 +806,7 @@ export function confirmLines(
       );
     }
     line.confirmed = true;
-    movements.push({
+    if (line.qty !== 0) movements.push({
       storeId: draft.storeId,
       productId: line.productId,
       qty: line.qty,
@@ -815,7 +815,7 @@ export function confirmLines(
     });
   }
 
-  if (movements.length === 0) {
+  if (movements.length === 0 && !draft.lines.some((l) => l.confirmed)) {
     throw new Error('No lines confirmed: confirming zero lines posts nothing');
   }
 
@@ -952,6 +952,38 @@ function lineTotal(l: CleanableLine): number {
 function sameMoney(a: number, b: number): boolean {
   return a !== 0 && b !== 0 && Math.abs(a - b) <= 1;
 }
+
+const GENERIC_TOKENS = new Set(['oil','motor','engine','fluid','oz','fl','ct','count','pack','each','ea','case','box','unit','units','item','product','size','large','small','regular','original','formula','strength','plus','ultra','advanced','professional','premium','quality','brand','the','and','for','with']);
+function editDistance(a: string, b: string): number {
+  const dp = Array.from({length: a.length + 1}, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 0; j <= b.length; j++) dp[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++)
+    dp[i][j] = Math.min(dp[i-1][j] + 1, dp[i][j-1] + 1, dp[i-1][j-1] + (a[i-1] === b[j-1] ? 0 : 1));
+  return dp[a.length][b.length];
+}
+function tokensFuzzyMatch(a: string, b: string): boolean {
+  if (a === b) return true;
+  const min = Math.min(a.length, b.length);
+  if (min >= 4 && (a.startsWith(b) || b.startsWith(a)) && Math.abs(a.length - b.length) <= 3) return true;
+  if (min >= 8) return editDistance(a, b) <= 2;
+  if (min >= 5) return editDistance(a, b) <= 1;
+  return false;
+}
+// Garbage $0 header fragments ("18", "TOB", "sam's club") from vision/OCR.
+// Never drops qty-0 exception lines or coded lines: those must surface.
+export function isGarbageZeroLine(l: CleanableLine): boolean {
+  if ((l.qty ?? 0) === 0) return false;
+  if (l.barcode || l.itemCode) return false;
+  if ((l.unitCostCents || 0) !== 0) return false;
+  if (l.totalCents != null && l.totalCents !== 0) return false;
+  const name = String(l.name ?? '').trim();
+  if (!name) return true;
+  if (/^\d+$/.test(name)) return true;
+  if (/^(tob|sam'?s\s*club|sams\s*club|club|store|receipt|invoice|total|subtotal)$/i.test(name)) return true;
+  if (/^[A-Za-z]{1,3}$/.test(name)) return true;
+  if (normTokens(name).length === 0) return true;
+  return false;
+}
 function namesMatch(a: string, b: string): boolean {
   const ta = normTokens(a), tb = normTokens(b);
   if (!ta.length || !tb.length) return false;
@@ -959,6 +991,15 @@ function namesMatch(a: string, b: string): boolean {
   const inter = [...sa].filter((w) => sb.has(w)).length;
   const union = new Set([...sa, ...sb]).size;
   if (inter === Math.min(sa.size, sb.size) && inter >= 1 && Math.min(sa.size, sb.size) >= 2) return true;
+  // Garbled duplicate forms (vision vs OCR): same-cost gate is in
+  // isDuplicate; here a shared distinctive (brand) token plus fuzzy
+  // token overlap is enough, e.g. JERGENS ULTRA HEALNG vs Jergens Lotion.
+  const shared = [...sa].filter((w) => [...sb].some((x) => tokensFuzzyMatch(w, x)));
+  const distinctive = shared.filter((w) => w.length >= 3 && !GENERIC_TOKENS.has(w));
+  const minSize = Math.min(sa.size, sb.size);
+  if (distinctive.length >= 1 && shared.length >= 2) return true;
+  if (distinctive.length >= 1 && shared.length >= Math.ceil(minSize / 2)) return true;
+  if (ta[0] && tb[0] && ta[0].length >= 3 && !GENERIC_TOKENS.has(ta[0]) && tokensFuzzyMatch(ta[0], tb[0]) && minSize <= 3) return true;
   if (inter / union >= 0.6) return true;
   // OCR-truncated raw name: shared first two significant tokens
   return ta.length >= 2 && tb.length >= 2 && ta[0] === tb[0] && ta[1] === tb[1];
@@ -970,6 +1011,7 @@ function isDuplicate(a: CleanableLine, b: CleanableLine): boolean {
     sameMoney(a.unitCostCents, lineTotal(b)) ||
     sameMoney(lineTotal(a), b.unitCostCents);
   if (!money) return lineTotal(a) === 0 && lineTotal(b) === 0 && (namesMatch(a.name, b.name) || (!!a.barcode && a.barcode === b.barcode));
+  if (a.barcode && b.barcode && a.barcode !== b.barcode) return false;
   if (a.barcode && b.barcode && String(a.barcode) === String(b.barcode)) return true;
   if (a.itemCode && b.itemCode && String(a.itemCode) === String(b.itemCode) && namesMatch(a.name, b.name)) return true;
   return namesMatch(a.name, b.name);
@@ -984,6 +1026,14 @@ function lineScore(l: CleanableLine): number {
   return s;
 }
 
+export function pricedLineCount(lines: CleanableLine[]): number {
+  return lines.filter((l) => (l.unitCostCents || 0) !== 0 || (l.totalCents ?? 0) !== 0).length;
+}
+// When vision/AI returns only garbage $0 header fragments, receipt item
+// lines from OCR must survive: merge then clean (garbage dropped, dedupe).
+export function supplementInvoiceLines<T extends CleanableLine>(primary: T[], extra: T[], opts?: { invoiceTotalCents?: number }): T[] {
+  return cleanInvoiceLines([...primary, ...extra], opts);
+}
 export function cleanInvoiceLines<T extends CleanableLine>(
   lines: T[] | null | undefined,
   opts: { invoiceTotalCents?: number | null } = {},
@@ -993,6 +1043,8 @@ export function cleanInvoiceLines<T extends CleanableLine>(
   for (const raw of lines ?? []) {
     const l: T = { ...raw, name: String(raw.name ?? '').trim() };
     if (!l.name) continue;
+    if (isGarbageZeroLine(l)) continue;
+    if ((l.qty ?? 0) === 0 && !(l as any).note) (l as any).note = 'Net 0 exception - verify quantity';
     if (SUMMARY_NAME_RE.test(l.name) || SAVINGS_SUMMARY_RE.test(l.name)) continue;
     if (/\b(cases?|pallets?)\b/i.test(l.name) && /\b(total|delivered|count)\b/i.test(l.name)) continue;
     if (HEADER_GARBAGE_RE.test(l.name) && !l.barcode) continue;

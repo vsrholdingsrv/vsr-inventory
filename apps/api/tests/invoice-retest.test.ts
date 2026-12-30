@@ -90,3 +90,74 @@ describe('header plausibility', () => {
     expect(extractInvoiceDate('12 / 29 / 2026')).toBe('2026-12-29');
   });
 });
+
+import { supplementInvoiceLines, pricedLineCount, confirmLines } from '../src/invoice';
+import { testDatabase } from './database';
+
+describe('third retest iteration', () => {
+  it('7-Eleven net-0 qty0 line survives clean with warning, draft not aborted', () => {
+    const out = cleanInvoiceLines([
+      { name: 'COCA COLA 20OZ', qty: 12, unitCostCents: 150, totalCents: 1800 },
+      { name: 'PEPSI 20OZ NET 0', qty: 0, unitCostCents: 150, totalCents: 0 },
+    ] as any);
+    expect(out).toHaveLength(2);
+    const net0: any = out.find((l: any) => l.qty === 0);
+    expect(net0).toBeTruthy();
+    expect(net0.note).toMatch(/Net 0/);
+  });
+
+  it('DB constraint path: invoice_lines accepts qty 0, schema idempotent', async () => {
+    const { db } = await testDatabase();
+    const store: any = await db.query("INSERT INTO stores (code, name) VALUES ('STORE-QTY0','Store Qty0') RETURNING id");
+    const scan: any = await db.query("INSERT INTO invoice_scans (store_id, status) VALUES ($1,'draft') RETURNING id", [store.rows[0].id]);
+    await db.query("INSERT INTO invoice_lines (invoice_scan_id, name, qty, unit_cost_cents) VALUES ($1,'PEPSI NET 0',0,150), ($1,'COKE',12,150)", [scan.rows[0].id]);
+    const r: any = await db.query("SELECT qty FROM invoice_lines WHERE name='PEPSI NET 0'");
+    expect(Number(r.rows[0].qty)).toBe(0);
+  });
+
+  it('confirmLines creates no movement for qty0', () => {
+    const res: any = confirmLines({ id: 'd1', status: 'draft', lines: [{ id: 'l1', productId: 'p1', qty: 0, unitCostCents: 150, status: 'matched', name: 'PEPSI NET 0' }] } as any, ['l1']);
+    expect(res.movements).toHaveLength(0);
+  });
+
+  it("Sam's: garbage $0 header lines dropped, 18 OCR receipt items survive supplement", () => {
+    const garbage = [
+      { name: '18', qty: 1, unitCostCents: 0, totalCents: 0 },
+      { name: 'TOB', qty: 1, unitCostCents: 0, totalCents: 0 },
+      { name: "sam's club", qty: 1, unitCostCents: 0, totalCents: 0 },
+    ];
+    expect(pricedLineCount(cleanInvoiceLines(garbage as any))).toBe(0);
+    const items = Array.from({ length: 18 }, (_, i) => ({
+      name: 'RECEIPT ITEM ' + (i + 1) + ' PACK', qty: 1,
+      unitCostCents: 500 + i * 137, totalCents: 500 + i * 137,
+    }));
+    const out = supplementInvoiceLines(garbage as any, items as any);
+    expect(out).toHaveLength(18);
+    expect(out.some((l: any) => ['18', 'TOB', "sam's club"].includes(l.name))).toBe(false);
+  });
+
+  it('Sam header date parsed from receipt text', () => {
+    const parsed = parseOcrText(["SAM'S CLUB",'12/15/26','345678 BASIC BX 10 78.92 78.92'].join(String.fromCharCode(10)));
+    expect(parsed.invoiceDate).toBe('2026-12-15');
+  });
+
+  it('United garbled duplicates same cost collapse, distinct same-brand diff cost/qty survive', () => {
+    const pairs: any[] = [
+      { name: 'Jergens Ultra Healing Lotion', qty: 6, unitCostCents: 899, totalCents: 5394 },
+      { name: 'JERGENS ULTRA HEALNG LOTON', qty: 6, unitCostCents: 899, totalCents: 5394 },
+      { name: 'Secret Clinical Strength Antiperspirant', qty: 12, unitCostCents: 649, totalCents: 7788 },
+      { name: 'SECRET CLINCL STRNGTH', qty: 12, unitCostCents: 649, totalCents: 7788 },
+      { name: 'STP Oil Treatment', qty: 24, unitCostCents: 399, totalCents: 9576 },
+      { name: 'STP OIL TREATMNT', qty: 24, unitCostCents: 399, totalCents: 9576 },
+      { name: 'Valvoline Motor Oil 5W30', qty: 12, unitCostCents: 1299, totalCents: 15588 },
+      { name: 'VALVOLINE 5W30 OIL', qty: 12, unitCostCents: 1299, totalCents: 15588 },
+      { name: 'Vicks VapoRub Ointment', qty: 12, unitCostCents: 749, totalCents: 8988 },
+      { name: 'VICKS VAPORUB', qty: 12, unitCostCents: 749, totalCents: 8988 },
+      { name: 'VIP Air Freshener', qty: 36, unitCostCents: 199, totalCents: 7164 },
+      { name: 'VIP AIR FRESHNR', qty: 36, unitCostCents: 199, totalCents: 7164 },
+      { name: 'Valvoline Transmission Fluid', qty: 12, unitCostCents: 1599, totalCents: 19188 },
+    ];
+    const out = cleanInvoiceLines(pairs);
+    expect(out).toHaveLength(7);
+  });
+});

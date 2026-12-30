@@ -524,10 +524,9 @@ finally { setBusy(false); }
       {draft && (
         <div className="card">
           <h2>
-            Draft — {draft.supplier}
-            {(draft.invoiceDate || draft.totalCents !== undefined) && (<p className="muted">{draft.invoiceDate ? `Date ${draft.invoiceDate} ` : ''}{draft.subtotalCents !== undefined ? `Subtotal $${(draft.subtotalCents/100).toFixed(2)} ` : ''}{draft.taxCents !== undefined ? `Tax $${(draft.taxCents/100).toFixed(2)} ` : ''}{draft.surchargeCents !== undefined ? `Surcharge $${(draft.surchargeCents/100).toFixed(2)} ` : ''}{draft.totalCents !== undefined ? `Total $${(draft.totalCents/100).toFixed(2)}` : ''}</p>)}
-            {draft.invoiceNumber ? ` · Invoice ${draft.invoiceNumber}` : ''}
-          </h2>
+              Draft - {draft.supplier || 'Invoice'}
+            <p className="muted">{'Supplier: ' + (draft.supplier || '-') + ' | Date: ' + (draft.invoiceDate || '-') + ' | Invoice #: ' + (draft.invoiceNumber || '-') + ' | Subtotal: ' + (draft.subtotalCents !== undefined ? '$' + (draft.subtotalCents/100).toFixed(2) : '-') + ' | Tax: ' + (draft.taxCents !== undefined ? '$' + (draft.taxCents/100).toFixed(2) : '-') + ' | Total: ' + (draft.totalCents !== undefined ? '$' + (draft.totalCents/100).toFixed(2) : '-')}</p>
+            </h2>
           {draft.warnings && draft.warnings.length > 0 && (
             <div className="notice">
               <strong>Check before posting:</strong>
