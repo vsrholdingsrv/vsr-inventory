@@ -609,7 +609,7 @@ finally { setBusy(false); }
                 carefully before posting.
               </p>
             )}
-            <p>{draft.lines.length} rows · Discounts ${(draft.lines.reduce((s,l)=>s+(l.discountCents||0)*l.qty,0)/100).toFixed(2)} · Net of priced rows ${draft.lines.reduce((s,l)=>s+l.cost*l.qty,0).toFixed(2)}</p>
+            {draft.debug && <div style={{fontSize:12,opacity:.85}}>Debug build {draft.debug.build} path {draft.debug.path} reader {draft.debug.reader} candidates {JSON.stringify(draft.debug.candidates)} rawHeader {JSON.stringify(draft.debug.rawHeader)}</div>}<p>{draft.lines.length} rows · Discounts ${(draft.lines.reduce((s,l)=>s+(l.discountCents||0)*l.qty,0)/100).toFixed(2)} · Net of priced rows ${draft.lines.reduce((s,l)=>s+l.cost*l.qty,0).toFixed(2)}</p>
           {draft.warnings && draft.warnings.length > 0 && (
             <div className="notice">
               <strong>Check before posting:</strong>

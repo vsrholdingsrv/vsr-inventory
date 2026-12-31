@@ -154,15 +154,15 @@ export function invoicesRouter(pool: Pool): Router {
         for (const line of matched) {
           await client.query(
             `INSERT INTO invoice_lines
-               (invoice_scan_id, product_id, name, barcode, qty, unit_cost_cents, status, confirmed)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, FALSE)`,
+               (invoice_scan_id, product_id, name, barcode, qty, unit_cost_cents, discount_cents, status, confirmed)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, FALSE)`,
             [scanId, line.productId, line.name, line.barcode ?? null, Math.min(100000, Math.max(0, Math.round(line.qty || 0))), Math.min(500000, Math.max(0, Math.round(line.unitCostCents || 0))), line.status],
           );
         }
         return draftShape;
       }, pool);
       const { rows: lines } = await pool.query(
-        `SELECT id, product_id, name, barcode, qty, unit_cost_cents, status, confirmed
+        `SELECT id, product_id, name, barcode, qty, unit_cost_cents, discount_cents, status, confirmed
            FROM invoice_lines WHERE invoice_scan_id = $1 ORDER BY created_at`,
         [draft.id],
       );
@@ -241,8 +241,8 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
       for (const [index,line] of matched.entries()) {
         const inserted=await client.query(
           `INSERT INTO invoice_lines
-             (invoice_scan_id, product_id, name, barcode, qty, unit_cost_cents, status, confirmed)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, FALSE) RETURNING id`,
+             (invoice_scan_id, product_id, name, barcode, qty, unit_cost_cents, discount_cents, status, confirmed)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, FALSE) RETURNING id`,
           [scanId, line.productId, line.name, line.barcode ?? null, line.qty, line.unitCostCents, line.status],
         );
         const {missingPrice,discountCents,printedCode}=body.lines[index];
@@ -252,7 +252,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
       return draftShape;
     }, pool);
     const { rows: lines } = await pool.query(
-      `SELECT id, product_id, name, barcode, qty, unit_cost_cents, status, confirmed
+      `SELECT id, product_id, name, barcode, qty, unit_cost_cents, discount_cents, status, confirmed
          FROM invoice_lines WHERE invoice_scan_id = $1 ORDER BY created_at`,
       [draft.id],
     );
@@ -287,7 +287,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
         return;
       }
       const { rows: lines } = await pool.query(
-        `SELECT id, product_id, name, barcode, qty, unit_cost_cents, status, confirmed
+        `SELECT id, product_id, name, barcode, qty, unit_cost_cents, discount_cents, status, confirmed
            FROM invoice_lines WHERE invoice_scan_id = $1 ORDER BY created_at`,
         [req.params.id],
       );
@@ -343,7 +343,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
 
       const provider = new TextOcrProvider();
       let extracted: Awaited<ReturnType<typeof provider.extract>> | undefined;
-      let reconText = body.ocrText ?? '';
+      let reconText = body.ocrText ?? ''; let visionText=''; const cand={openai:0,vision:0,phone:0,exception:0,final:0}; let rawHeader:any=null;
       // Which reader produced the draft — shown in the UI so a phone-reader
       // fallback is never mistaken for an exact cloud read (v0.1.12: an
       // iPhone HEIC photo silently fell back to the phone reader and the
@@ -371,7 +371,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
                 supplier: ai.supplier,
                 invoiceNumber: ai.invoiceNumber, invoiceDate: ai.invoiceDate, subtotalCents: ai.subtotalCents, taxCents: ai.taxCents, totalCents: ai.totalCents, lines: ai.lines,
               };
-              reader = 'openai';
+              reader = 'openai'; cand.openai=extracted?.lines?.length??0;
               reconOverride = {
                 expectedTotalCents: ai.expectedTotalCents,
                 expectedUnits: ai.expectedUnits,
@@ -386,7 +386,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
     if (body.imageBase64 && visionKey) {
       try {
         const vision = await readInvoiceWithVision(body.imageBase64, visionKey);
-        const visionParsed = parseVisionInvoice(vision.text, vision.rows);
+        visionText=vision.text??''; const visionParsed = parseVisionInvoice(vision.text, vision.rows); cand.vision=visionParsed.lines.length;
         const visionLines = visionParsed.lines;
         if (visionLines.length > 0) {
           const visionScore = lineSetScore(cleanInvoiceLines(visionLines), visionParsed.totalCents ?? undefined);
@@ -466,10 +466,12 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
         }
       }
     }
-    const reconHeader = extractInvoiceHeader(reconText);
-  if (extracted) extracted = mergeInvoiceHeader(extracted as any, reconHeader) as typeof extracted;
+      const rawTexts=[visionText,reconText,body.ocrText??'',(body.ocrRows??[]).join('\n')].filter(Boolean);
+    for(const t of rawTexts){ const h=extractInvoiceHeader(t); if(h&&(h.totalCents||h.supplier)&&(!rawHeader||(h.totalCents??0)>(rawHeader.totalCents??0))) rawHeader=h; if(extracted) extracted=mergeInvoiceHeader(extracted as any,h) as typeof extracted; }
+    const pricedNow=(extracted?.lines??[]).filter((l:any)=>l.qty>0&&(l.unitCostCents>0||l.totalCents>0)).length;
+    if(pricedNow<=3){ for(const t of rawTexts){ const p=parseOcrText(t); cand.exception=Math.max(cand.exception,p.lines.length); cand.phone=Math.max(cand.phone,p.lines.length); const pp=p.lines.filter((l:any)=>l.qty>0&&(l.unitCostCents>0||l.totalCents>0)).length; if(pp>pricedNow){ extracted={...(extracted??{}),...p,lines:p.lines} as typeof extracted; reader=(reader+'+raw-fallback') as typeof reader; break; } } }
 if (!extracted) throw new Error('no invoice lines extracted');
-    extracted.lines = cleanInvoiceLines(extracted.lines, { invoiceTotalCents: extracted.totalCents });
+    extracted.lines = cleanInvoiceLines(extracted.lines, { invoiceTotalCents: extracted.totalCents }); cand.final=extracted.lines.length; const netC=(extracted.lines as any[]).reduce((s,l)=>s+(l.qty*l.unitCostCents-(l.discountCents??0)),0); const savC=(extracted.lines as any[]).reduce((s,l)=>s+(l.discountCents??0),0); if((!extracted.totalCents||extracted.totalCents===savC||extracted.totalCents<netC*0.5)&&rawHeader?.totalCents>(extracted.totalCents??0)) extracted.totalCents=rawHeader.totalCents; else if((!extracted.totalCents||extracted.totalCents===savC)&&netC>0) extracted.totalCents=netC; if(!extracted.supplier&&rawHeader?.supplier) extracted.supplier=rawHeader.supplier;
       extracted.invoiceNumber = plausibleInvoiceNumber(extracted.invoiceNumber) || '';
       extracted.invoiceDate = extractInvoiceDate(extracted.invoiceDate) || extractInvoiceDate(reconText) || undefined;
       const matched = matchInvoiceLines(extracted.lines, catalog);
@@ -501,8 +503,8 @@ if (!extracted) throw new Error('no invoice lines extracted');
         for (const line of matched) {
           await client.query(
             `INSERT INTO invoice_lines
-               (invoice_scan_id, product_id, name, barcode, qty, unit_cost_cents, status, confirmed)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, FALSE)`,
+               (invoice_scan_id, product_id, name, barcode, qty, unit_cost_cents, discount_cents, status, confirmed)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, FALSE)`,
             [
               scanId,
               line.productId,
@@ -510,7 +512,7 @@ if (!extracted) throw new Error('no invoice lines extracted');
               line.barcode ?? null,
               line.qty,
               line.unitCostCents,
-              line.status,
+              (line as any).discountCents ?? 0, line.status,
             ],
           );
         }
@@ -519,7 +521,7 @@ if (!extracted) throw new Error('no invoice lines extracted');
 
       // Return the persisted draft with real DB line ids, not the temp ones.
       const { rows: lines } = await pool.query(
-        `SELECT id, product_id, name, barcode, qty, unit_cost_cents, status, confirmed
+        `SELECT id, product_id, name, barcode, qty, unit_cost_cents, discount_cents, status, confirmed
            FROM invoice_lines WHERE invoice_scan_id = $1 ORDER BY created_at`,
         [draft.id],
       );
@@ -534,7 +536,7 @@ if (!extracted) throw new Error('no invoice lines extracted');
         ],
         // Which reader won, and the exact text it read — the UI shows this
         // (not the phone's own OCR text) in "What was read from the photo".
-        reader, readerLog: reader + ' reader selected',
+        reader, debug:{build:(process.env.RENDER_GIT_COMMIT??'local').slice(0,7),path:'/invoices/scan',reader,candidates:cand,rawHeader}, readerLog: reader + ' reader selected',
         rawText: reconText,
         rows,
         reconciliation: reconOverride
@@ -630,8 +632,8 @@ router.post('/text', async (req: Request, res: Response, next: NextFunction) => 
       for (const line of matched) {
         await client.query(
           `INSERT INTO invoice_lines
-             (invoice_scan_id, product_id, name, barcode, qty, unit_cost_cents, status, confirmed)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, FALSE)`,
+             (invoice_scan_id, product_id, name, barcode, qty, unit_cost_cents, discount_cents, status, confirmed)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, FALSE)`,
           [
             scanId,
             line.productId,
@@ -639,14 +641,14 @@ router.post('/text', async (req: Request, res: Response, next: NextFunction) => 
             line.barcode ?? null,
             line.qty,
             line.unitCostCents,
-            line.status,
+            (line as any).discountCents ?? 0, line.status,
           ],
         );
       }
       return draftShape;
     }, pool);
     const { rows: lines } = await pool.query(
-      `SELECT id, product_id, name, barcode, qty, unit_cost_cents, status, confirmed
+      `SELECT id, product_id, name, barcode, qty, unit_cost_cents, discount_cents, status, confirmed
          FROM invoice_lines WHERE invoice_scan_id = $1 ORDER BY created_at`,
       [draft.id],
     );
@@ -713,7 +715,7 @@ router.patch('/:id/lines/:lineId', requireRowStore(pool, 'invoice_scans', { para
           WHERE invoice_scan_id = $${params.length - 1}::uuid
             AND id = $${params.length}::uuid
             AND confirmed = FALSE
-          RETURNING id, product_id, name, barcode, qty, unit_cost_cents, status, confirmed`,
+          RETURNING id, product_id, name, barcode, qty, unit_cost_cents, discount_cents, status, confirmed`,
         params,
       );
       if (rows.length === 0) {
@@ -766,7 +768,7 @@ router.post('/:id/confirm', requireRowStore(pool, 'invoice_scans', { param: 'id'
         }
         const scan = scans[0];
         const { rows: lineRows } = await client.query(
-          `SELECT id, product_id, name, barcode, qty, unit_cost_cents, status, confirmed
+          `SELECT id, product_id, name, barcode, qty, unit_cost_cents, discount_cents, status, confirmed
              FROM invoice_lines WHERE invoice_scan_id = $1 ORDER BY created_at`,
           [req.params.id],
         );
@@ -796,7 +798,7 @@ router.post('/:id/confirm', requireRowStore(pool, 'invoice_scans', { param: 'id'
             name: r.name,
             barcode: r.barcode ?? undefined,
             qty: r.qty,
-            unitCostCents: r.unit_cost_cents,
+            unitCostCents: r.unit_cost_cents, discountCents: r.discount_cents ?? 0,
             status: r.status,
             productId: r.product_id,
             matchReason: r.status === 'matched' ? 'matched in catalog' : 'No catalog match',

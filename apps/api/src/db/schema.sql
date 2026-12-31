@@ -660,3 +660,5 @@ BEGIN
     ALTER TABLE invoice_lines ADD CONSTRAINT invoice_lines_qty_check CHECK (qty >= 0);
   END IF;
 END $$;
+
+ALTER TABLE invoice_lines ADD COLUMN IF NOT EXISTS discount_cents integer NOT NULL DEFAULT 0;

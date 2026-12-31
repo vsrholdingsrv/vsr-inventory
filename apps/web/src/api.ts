@@ -127,7 +127,7 @@ export interface Reconciliation {
   matches: boolean;
 }
 
-export interface InvoiceDraft {
+export interface InvoiceDraft { debug?: any;
   id: string;
   supplier: string;
   invoiceNumber?: string;
