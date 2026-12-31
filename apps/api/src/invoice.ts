@@ -27,6 +27,7 @@ export interface ExtractedInvoice {
   subtotalCents?: number;
   taxCents?: number;
   surchargeCents?: number;
+  savingsCents?: number;
   totalCents?: number;
   expectedTotalCents?: number;
   lines: InvoiceLineInput[];
@@ -509,6 +510,7 @@ export interface InvoiceHeader {
   subtotalCents?: number;
   taxCents?: number;
   surchargeCents?: number;
+  savingsCents?: number;
   totalCents?: number;
   expectedTotalCents?: number;
 }
@@ -520,23 +522,30 @@ export function extractInvoiceHeader(text: string): InvoiceHeader {
   let taxCents: number | undefined;
   let surchargeCents: number | undefined;
   const totalCandidates: number[] = [];
+  const paymentCandidates: number[] = [];
+  let savingsSummaryCents: number | undefined;
+  let instantSavingsCents = 0;
   for (const line of lines) {
     const moneys = [...line.matchAll(MONEY_RE)].map((m) => moneyToCents(m[0]));
     if (!moneys.length) continue;
     const amount = moneys[moneys.length - 1];
-    if (/sub\s*-?\s*total/i.test(line)) subtotalCents = amount;
+    if (/(total savings|you saved|savings total|instant savings total|inst\.? sv total)/i.test(line)) savingsSummaryCents = Math.abs(amount);
+    else if (/\b(inst\.?\s*sv|instant savings?)\b/i.test(line)) instantSavingsCents += Math.abs(amount);
+    else if (/\b(visacard|visa|mastercard|amex|discover|tender|payment)\b/i.test(line) && amount > 0) paymentCandidates.push(amount);
+    else if (/sub\s*-?\s*total/i.test(line)) subtotalCents = amount;
     else if (/surcharge|fuel\s+(charge|surcharge)|service\s+charge/i.test(line)) surchargeCents = amount;
     else if (/\b(sales\s+)?tax\b/i.test(line) && !/taxable/i.test(line)) taxCents = amount;
     else if (/grand\s+total|total\s+due|balance\s+due|amount\s+due|^total\b|\btotal\b/i.test(line)) totalCandidates.push(amount);
   }
   let totalCents: number | undefined;
+  const savingsCents = savingsSummaryCents ?? (instantSavingsCents || undefined);
   if (totalCandidates.length) {
-    const expected = (subtotalCents ?? 0) + (taxCents ?? 0) + (surchargeCents ?? 0);
+    const expected = (subtotalCents ?? 0) - (savingsCents ?? 0) + (taxCents ?? 0) + (surchargeCents ?? 0);
     // OCR misreads totals (e.g. 1,187.79 / 1,167.79 for 1,157.79) and
     // duplicates total rows: prefer a candidate that reconciles with
     // subtotal+tax+surcharge, then the most frequent, then the last.
     totalCents = expected > 0
-      ? totalCandidates.find((c) => Math.abs(c - expected) <= 2)
+      ? (totalCandidates.find((c) => Math.abs(c - expected) <= 2) ?? totalCandidates.find((c) => paymentCandidates.includes(c)) ?? (savingsCents ? [...totalCandidates].sort((a, b) => Math.abs(a - expected) - Math.abs(b - expected))[0] : undefined))
       : undefined;
     if (totalCents === undefined) {
       const counts = new Map<number, number>();
@@ -545,13 +554,13 @@ export function extractInvoiceHeader(text: string): InvoiceHeader {
       if (counts.get(totalCents) === 1) totalCents = totalCandidates[totalCandidates.length - 1];
     }
   } else if (subtotalCents !== undefined) {
-    totalCents = subtotalCents + (taxCents ?? 0) + (surchargeCents ?? 0);
+    totalCents = subtotalCents - (savingsCents ?? 0) + (taxCents ?? 0) + (surchargeCents ?? 0);
   }
   return {
     supplier: extractSupplier(raw, lines),
     invoiceNumber: extractInvoiceNumber(raw) ?? '',
     invoiceDate: extractDate(raw),
-    subtotalCents, taxCents, surchargeCents, totalCents,
+    subtotalCents, taxCents, surchargeCents, savingsCents, totalCents,
     expectedTotalCents: totalCents,
   };
 }
@@ -1184,7 +1193,25 @@ export function pricedLineCount(lines: CleanableLine[]): number {
 // When vision/AI returns only garbage $0 header fragments, receipt item
 // lines from OCR must survive: merge then clean (garbage dropped, dedupe).
 export function supplementInvoiceLines<T extends CleanableLine>(primary: T[], extra: T[], opts?: { invoiceTotalCents?: number }): T[] {
-  return cleanInvoiceLines([...primary, ...extra], opts);
+  const digits = (v: unknown) => String(v ?? '').replace(/\D/g, '');
+  const fresh = extra.filter((g: any) => !primary.some((o: any) => {
+    const gb = digits(g.barcode), ob = digits(o.barcode);
+    if (gb.length >= 6 && gb === ob) return true;
+    const gc = String(g.itemCode ?? '').trim().toLowerCase(), oc = String(o.itemCode ?? '').trim().toLowerCase();
+    if (gc && gc === oc) return true;
+    return namesMatch(String(o.name ?? ''), String(g.name ?? '')) || (skeleton(String(o.name ?? '')).length >= 4 && skeleton(String(o.name ?? '')) === skeleton(String(g.name ?? '')));
+  }));
+  return cleanInvoiceLines([...primary, ...fresh], opts);
+}
+export function shouldUseVisionCandidate(currentScore: number, currentLines: number, visionScore: number, visionLines: number, visionText: string): boolean {
+  if (visionScore >= currentScore) return visionLines > 0;
+  const sevenEleven = /7[\s-]?eleven/i.test(visionText);
+  return sevenEleven && visionLines >= Math.max(5, Math.ceil(currentLines * 0.6)) && visionScore >= currentScore * 0.75;
+}
+export function mergeParsedHeader<T extends Record<string, any>>(prev: T, next: Record<string, any>): T {
+  const out: Record<string, any> = { ...prev };
+  for (const [k, v] of Object.entries(next ?? {})) if (v !== null && v !== undefined && v !== '' && v !== 0) out[k] = v;
+  return out as T;
 }
 // Live-retest fixes: AI header values can be comma-truncated ($1,007.79 -> $7.79)
 // or zero/blank (United) while OCR raw text has a coherent header. Prefer the
@@ -1197,16 +1224,17 @@ export function mergeInvoiceHeader<T extends Record<string, any>>(extracted: T, 
   if (!out.invoiceDate) out.invoiceDate = recon.invoiceDate || out.invoiceDate;
   const pos = (v: any) => (typeof v === 'number' && v > 0 ? v : null);
   const rSub = pos(recon.subtotalCents), rTax = pos(recon.taxCents) ?? 0;
-  const rSur = pos(recon.surchargeCents) ?? 0, rTot = pos(recon.totalCents);
-  const reconCoherent = !!(rTot && rSub && Math.abs(rSub + rTax + rSur - rTot) <= Math.max(200, rTot * 0.02));
+  const rSur = pos(recon.surchargeCents) ?? 0, rSav = pos(recon.savingsCents) ?? 0, rTot = pos(recon.totalCents);
+  const reconCoherent = !!(rTot && rSub && Math.abs(rSub - rSav + rTax + rSur - rTot) <= Math.max(200, rTot * 0.02));
   const eTot = pos(out.totalCents);
   // Truncation: 100779 -> 779 / 15779, or total far below its own subtotal.
   const truncated = !!(rTot && eTot && eTot < rTot && (rTot % 1000 === eTot % 1000 || eTot < (pos(out.subtotalCents) ?? rSub ?? 0) * 0.9));
-  if (rTot && (!eTot || truncated || (reconCoherent && eTot !== rTot && Math.abs((pos(out.subtotalCents) ?? 0) + (pos(out.taxCents) ?? 0) + (pos(out.surchargeCents) ?? 0) - eTot) > Math.abs(rSub! + rTax + rSur - rTot)))) {
+  if (rTot && (!eTot || truncated || (reconCoherent && eTot !== rTot && Math.abs((pos(out.subtotalCents) ?? 0) - (pos(out.savingsCents) ?? rSav) + (pos(out.taxCents) ?? 0) + (pos(out.surchargeCents) ?? 0) - eTot) > Math.abs(rSub! - rSav + rTax + rSur - rTot)))) {
     out.totalCents = rTot;
     if (rSub) out.subtotalCents = rSub;
     if (pos(recon.taxCents)) out.taxCents = recon.taxCents;
     if (pos(recon.surchargeCents)) out.surchargeCents = recon.surchargeCents;
+    if (rSav) out.savingsCents = rSav;
   } else {
     if (!pos(out.subtotalCents) && rSub) out.subtotalCents = rSub;
     if (!pos(out.taxCents) && pos(recon.taxCents)) out.taxCents = recon.taxCents;
@@ -1215,7 +1243,7 @@ export function mergeInvoiceHeader<T extends Record<string, any>>(extracted: T, 
   }
   return out as unknown as T;
 }
-const JUNK_LINE_RE = /^(.*(subtotal|grand total|total cases|pallets? delivered|delivered total).*|visa|master\s?card|amex|american express|discover|debit|credit( card)?|card( payment)?|payment|tender(ed)?|cash|change( due)?|amount (due|paid|tendered)|balance( due)?|inst(ant)?( sv| savings?)?|total savings?|you saved|savings? total)\b/i;
+const JUNK_LINE_RE = /^(.*(subtotal|grand total|total cases|pallets? delivered|delivered total).*|visa|master\s?card|amex|american express|discover|debit|credit( card)?|card( payment)?|payment|tender(ed)?|cash|change( due)?|amount (due|paid|tendered)|balance( due)?|inst\.?\s*(sv|savings?)?|instant savings?|total savings?|you saved|savings? total)\b/i;
 const SAVINGS_ANY_RE = /\b(inst\.?\s*sv|instant\s+savings?|savings?|discount|promo(?:tion)?|coupon|rebate|markdown)\b/i;
 function skeleton(name: string): string { return name.toLowerCase().replace(/[^a-z0-9]/g, '').replace(/(.)\1+/g, '$1'); }
 function preprocessLines<T extends Record<string, any>>(lines: T[]): T[] {
@@ -1225,7 +1253,7 @@ function preprocessLines<T extends Record<string, any>>(lines: T[]): T[] {
     const name = String(l.name ?? '').trim();
     if (!name) continue;
     const amt = Math.abs(l.discountCents || l.lineTotalCents || l.totalCents || l.unitCostCents || 0);
-    if (SAVINGS_ANY_RE.test(name) && !/^(total|you saved|instant savings?|savings?( total)?)/i.test(name)) {
+    if (SAVINGS_ANY_RE.test(name) && !/^\W*(total|you saved|instant savings?|savings?( total)?)/i.test(name)) {
       // Savings are discounts, never positive merchandise rows.
       if (amt > 0) { kept.push({ ...l, qty: 1, unitCostCents: 0, lineTotalCents: 0, totalCents: 0, discountCents: amt } as unknown as T); }
       continue;

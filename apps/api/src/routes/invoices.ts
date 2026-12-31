@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { readInvoiceWithVision } from '../vision';
 import { readInvoiceWithOpenAi } from '../openai';
 import {
-  cleanInvoiceLines, pricedLineCount, lineSetScore, supplementInvoiceLines,
+  cleanInvoiceLines, shouldUseVisionCandidate, mergeParsedHeader, pricedLineCount, lineSetScore, supplementInvoiceLines,
   confirmLines,
   createDraft,
   extractInvoiceDate,
@@ -391,11 +391,11 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
         if (visionLines.length > 0) {
           const visionScore = lineSetScore(cleanInvoiceLines(visionLines), visionParsed.totalCents ?? undefined);
           const currentScore = extracted ? lineSetScore(cleanInvoiceLines(extracted.lines), extracted.totalCents ?? undefined) : -Infinity;
-          if (!extracted || visionScore >= currentScore || /exception|7.eleven/i.test(vision.text)) {
-            extracted = { ...visionParsed, supplier: visionParsed.supplier ?? extracted?.supplier ?? null, invoiceNumber: visionParsed.invoiceNumber ?? extracted?.invoiceNumber ?? null, totalCents: visionParsed.totalCents ?? extracted?.totalCents ?? undefined, lines: visionLines };
+          if (!extracted || shouldUseVisionCandidate(currentScore, extracted.lines?.length ?? 0, visionScore, visionLines.length, vision.text ?? '')) {
+            extracted = mergeParsedHeader(extracted ?? {}, { ...visionParsed, lines: visionLines }) as typeof extracted;
             reconText = vision.text; reader = 'vision'; rows = vision.rows;
           } else if (extracted) {
-            extracted = { ...extracted, supplier: extracted.supplier ?? visionParsed.supplier ?? null, invoiceNumber: extracted.invoiceNumber ?? visionParsed.invoiceNumber ?? null, totalCents: extracted.totalCents ?? visionParsed.totalCents ?? undefined }; reconText = vision.text || reconText;
+            extracted = mergeParsedHeader({ ...visionParsed }, { ...extracted }) as typeof extracted; reconText = vision.text || reconText;
           }
         }
       } catch (e) { console.warn('[invoice] Vision read failed, falling back to phone OCR:', e); }
