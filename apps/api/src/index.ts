@@ -54,7 +54,7 @@ app.use(
 app.use(express.json({ limit: '10mb' }));
 
 app.get('/health', (_req: Request, res: Response) => {
-  res.json({ status: 'ok', service: 'vsr-inventory-api', version: '0.8.9', build: (process.env.RENDER_GIT_COMMIT||process.env.GIT_COMMIT||'unknown').slice(0,7), commanderMode: 'simulated' });
+  res.json({ status: 'ok', service: 'vsr-inventory-api', version: '0.8.9', build: (process.env.RENDER_GIT_COMMIT||process.env.GIT_COMMIT||'unknown').slice(0,7), reader: process.env.OPENAI_API_KEY ? "openai" : process.env.GOOGLE_VISION_API_KEY ? "vision" : "none", openaiConfigured: Boolean(process.env.OPENAI_API_KEY), visionConfigured: Boolean(process.env.GOOGLE_VISION_API_KEY), commanderMode: 'simulated' });
 
 // Readiness: proves the database answers, unlike /health.
 app.get('/health/ready', async (_req: Request, res: Response) => {
