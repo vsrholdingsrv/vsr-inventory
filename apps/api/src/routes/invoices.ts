@@ -146,7 +146,7 @@ export function invoicesRouter(pool: Pool): Router {
           invoiceNumber: extracted.invoiceNumber,
           invoiceDate: extracted.invoiceDate,
           subtotalCents: extracted.subtotalCents,
-          taxCents: extracted.taxCents,
+          taxCents: extracted!.taxCents,
           surchargeCents: extracted.surchargeCents,
           totalCents: extracted.totalCents ?? extracted.expectedTotalCents,
           lines: matched,
@@ -243,7 +243,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
           `INSERT INTO invoice_lines
              (invoice_scan_id, product_id, name, barcode, qty, unit_cost_cents, discount_cents, status, confirmed)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, FALSE) RETURNING id`,
-          [scanId, line.productId, line.name, line.barcode ?? null, line.qty, line.unitCostCents, line.status],
+          [scanId, line.productId, line.name, line.barcode ?? null, line.qty, line.unitCostCents, (line as any).discountCents ?? 0, line.status],
         );
         const {missingPrice,discountCents,printedCode}=body.lines[index];
         details[inserted.rows[0].id]={missingPrice,discountCents,printedCode,index};
@@ -422,7 +422,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
               reconText = plain;
               rows = plain.split(/\r?\n/);
             }
-            if (extracted.lines.length === 0) {
+            if (extracted!.lines.length === 0) {
               throw new Error(
                 'No invoice lines could be read from this photo. Try a closer, well-lit shot of the full invoice, or enter the lines manually.',
               );
@@ -454,7 +454,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
         ? (body as any).ocrRows.map(String)
         : String((body as any).ocrText ?? '').split(/\r?\n/);
       if (phoneRows.some((r) => r.trim()) && !(body.ocrRows?.length && reconText === body.ocrText && reconText !== phoneRows.join('\n'))) {
-        const extra = parseOcrText(phoneRows.join('\n'));
+        let extra:any={lines:[]}; try{extra=parseOcrText(phoneRows.join('\n'));}catch{}
         if (extra.lines.length) {
           extracted = { ...current, invoiceDate: current.invoiceDate ?? extra.invoiceDate,
             subtotalCents: current.subtotalCents ?? extra.subtotalCents,
@@ -468,13 +468,13 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
     }
       const rawTexts=[visionText,reconText,body.ocrText??'',(body.ocrRows??[]).join('\n')].filter(Boolean);
     for(const t of rawTexts){ const h=extractInvoiceHeader(t); if(h&&(h.totalCents||h.supplier)&&(!rawHeader||(h.totalCents??0)>(rawHeader.totalCents??0))) rawHeader=h; if(extracted) extracted=mergeInvoiceHeader(extracted as any,h) as typeof extracted; }
-    const pricedNow=(extracted?.lines??[]).filter((l:any)=>l.qty>0&&(l.unitCostCents>0||l.totalCents>0)).length;
-    if(pricedNow<=3){ for(const t of rawTexts){ const p=parseOcrText(t); cand.exception=Math.max(cand.exception,p.lines.length); cand.phone=Math.max(cand.phone,p.lines.length); const pp=p.lines.filter((l:any)=>l.qty>0&&(l.unitCostCents>0||l.totalCents>0)).length; if(pp>pricedNow){ extracted={...(extracted??{}),...p,lines:p.lines} as typeof extracted; reader=(reader+'+raw-fallback') as typeof reader; break; } } }
+    const pricedNow=cleanInvoiceLines(extracted?.lines??[],{invoiceTotalCents:extracted?.totalCents}).filter((l:any)=>l.qty>0&&(l.unitCostCents>0||l.lineTotalCents>0||l.totalCents>0)).length; const netNow=cleanInvoiceLines(extracted?.lines??[],{invoiceTotalCents:extracted?.totalCents}).reduce((a:number,l:any)=>a+((l.qty||1)*(l.unitCostCents||0)-(l.discountCents||0)),0);
+    if(pricedNow<=3||(pricedNow<=6&&(extracted?.totalCents??0)>0&&netNow<(extracted!.totalCents??0)*0.7)){ for(const t of rawTexts){ let p:any; try{p=parseOcrText(t);}catch{continue;} cand.exception=Math.max(cand.exception,p.lines.length); cand.phone=Math.max(cand.phone,p.lines.length); const pp=p.lines.filter((l:any)=>l.qty>0&&(l.unitCostCents>0||l.totalCents>0)).length; if(pp>pricedNow){ extracted={...(extracted??{}),...p,lines:p.lines} as typeof extracted; reader=(reader+'+raw-fallback') as typeof reader; break; } } }
 if (!extracted) throw new Error('no invoice lines extracted');
-    extracted.lines = cleanInvoiceLines(extracted.lines, { invoiceTotalCents: extracted.totalCents }); cand.final=extracted.lines.length; const netC=(extracted.lines as any[]).reduce((s,l)=>s+(l.qty*l.unitCostCents-(l.discountCents??0)),0); const savC=(extracted.lines as any[]).reduce((s,l)=>s+(l.discountCents??0),0); if((!extracted.totalCents||extracted.totalCents===savC||extracted.totalCents<netC*0.5)&&rawHeader?.totalCents>(extracted.totalCents??0)) extracted.totalCents=rawHeader.totalCents; else if((!extracted.totalCents||extracted.totalCents===savC)&&netC>0) extracted.totalCents=netC; if(!extracted.supplier&&rawHeader?.supplier) extracted.supplier=rawHeader.supplier;
-      extracted.invoiceNumber = plausibleInvoiceNumber(extracted.invoiceNumber) || '';
-      extracted.invoiceDate = extractInvoiceDate(extracted.invoiceDate) || extractInvoiceDate(reconText) || undefined;
-      const matched = matchInvoiceLines(extracted.lines, catalog);
+    extracted!.lines = cleanInvoiceLines(extracted!.lines, { invoiceTotalCents: extracted!.totalCents }); cand.final=extracted!.lines.length; const netC=(extracted!.lines as any[]).reduce((s,l)=>s+(l.qty*l.unitCostCents-(l.discountCents??0)),0); const savC=(extracted!.lines as any[]).reduce((s,l)=>s+(l.discountCents??0),0); if((!extracted!.totalCents||extracted!.totalCents===savC||extracted!.totalCents<netC*0.5)&&rawHeader?.totalCents>(extracted!.totalCents??0)) extracted!.totalCents=rawHeader.totalCents; else if((!extracted!.totalCents||extracted!.totalCents===savC)&&netC>0) extracted!.totalCents=netC; if(!extracted!.supplier&&rawHeader?.supplier) extracted!.supplier=rawHeader.supplier;
+      const savH=Math.max(savC,(extracted as any).savingsCents??0,rawHeader?.savingsCents??0); let netEff=netC; if(savH>0&&savC===0&&Math.abs(netC-(extracted!.subtotalCents||rawHeader?.subtotalCents||netC))<=100&&extracted!.lines.length){const li=extracted!.lines.reduce((bi:number,l:any,i:number,arr:any[])=>((l.qty||1)*(l.unitCostCents||0)>((arr[bi].qty||1)*(arr[bi].unitCostCents||0))?i:bi),0); (extracted!.lines[li]! as any).discountCents=((extracted!.lines[li]! as any).discountCents??0)+savH; netEff=netC-savH;} if(netEff>0&&savH>0){if((extracted!.subtotalCents??0)>netEff&&(extracted!.subtotalCents??0)-netEff<=savH+100)extracted!.subtotalCents=netEff; const expTot=netEff+(extracted!.taxCents??0)+((extracted as any).surchargeCents??0); if(((extracted!.totalCents??0)??0)>expTot&&((extracted!.totalCents??0)??0)-expTot<=savH+100)extracted!.totalCents=expTot;} if(netEff>0&&!extracted!.subtotalCents)extracted!.subtotalCents=netEff; extracted!.invoiceNumber = plausibleInvoiceNumber(extracted!.invoiceNumber,(extracted!.totalCents??0),extracted!.subtotalCents) || plausibleInvoiceNumber(rawHeader?.invoiceNumber,(extracted!.totalCents??0),extracted!.subtotalCents) || '';
+      extracted!.invoiceDate = extractInvoiceDate(extracted!.invoiceDate) || extractInvoiceDate(reconText) || undefined;
+      const matched = matchInvoiceLines(extracted!.lines, catalog);
 
       const draft = await withTransaction(async (client) => {
         const { rows: scans } = await client.query(
@@ -482,8 +482,8 @@ if (!extracted) throw new Error('no invoice lines extracted');
            VALUES ($1, $2, $3, 'draft', $4) RETURNING id`,
           [
             body.storeId,
-            extracted.supplier,
-            extracted.invoiceNumber,
+            extracted!.supplier,
+            extracted!.invoiceNumber,
             JSON.stringify(extracted),
           ],
         );
@@ -495,7 +495,7 @@ if (!extracted) throw new Error('no invoice lines extracted');
           invoiceNumber: extracted.invoiceNumber,
           invoiceDate: extracted.invoiceDate,
           subtotalCents: extracted.subtotalCents,
-          taxCents: extracted.taxCents,
+          taxCents: extracted!.taxCents,
           surchargeCents: extracted.surchargeCents,
           totalCents: extracted.totalCents ?? extracted.expectedTotalCents,
           lines: matched,
@@ -624,7 +624,7 @@ router.post('/text', async (req: Request, res: Response, next: NextFunction) => 
         invoiceNumber: extracted.invoiceNumber,
         invoiceDate: extracted.invoiceDate,
         subtotalCents: extracted.subtotalCents,
-        taxCents: extracted.taxCents,
+        taxCents: extracted!.taxCents,
         surchargeCents: extracted.surchargeCents,
         totalCents: extracted.totalCents ?? extracted.expectedTotalCents,
         lines: matched,

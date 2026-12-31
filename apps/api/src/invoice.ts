@@ -697,7 +697,7 @@ export function parseVisionInvoice(text: string, rows: string[]): ExtractedInvoi
   return { ...header, lines: cleanInvoiceLines(lines, { invoiceTotalCents: header.totalCents }) };
 }
 
-export function parseOcrText(text: string): ExtractedInvoice {
+function parseOcrTextInner(text: string): ExtractedInvoice {
   const { supplier, invoiceNumber } = extractInvoiceHeader(text);
   const rawLines = text
     .split(/\r?\n/)
@@ -1055,7 +1055,7 @@ export function invoiceWarnings(
 // --- Dec 29 live-retest cleanup (applies to EVERY reader: vision rows,
 // raw OCR text, and AI-structured lines, which previously bypassed it) ---
 
-export function plausibleInvoiceNumber(v: string | null | undefined): string {
+function plausibleInvoiceNumberInner(v: string | null | undefined): string {
   const s = String(v ?? '').trim().replace(/^[#:\s]+/, '').replace(/[\s,;]+$/, '');
   if (s.length < 4 || s.length > 24) return '';
   if (!/\d/.test(s)) return ''; // PSA / ahead / other OCR words
@@ -1192,7 +1192,7 @@ export function pricedLineCount(lines: CleanableLine[]): number {
 }
 // When vision/AI returns only garbage $0 header fragments, receipt item
 // lines from OCR must survive: merge then clean (garbage dropped, dedupe).
-export function supplementInvoiceLines<T extends CleanableLine>(primary: T[], extra: T[], opts?: { invoiceTotalCents?: number }): T[] {
+function supplementInvoiceLinesInner<T extends CleanableLine>(primary: T[], extra: T[], opts?: { invoiceTotalCents?: number }): T[] {
   const digits = (v: unknown) => String(v ?? '').replace(/\D/g, '');
   const fresh = extra.filter((g: any) => !primary.some((o: any) => {
     const gb = digits(g.barcode), ob = digits(o.barcode);
@@ -1272,7 +1272,7 @@ function preprocessLines<T extends Record<string, any>>(lines: T[]): T[] {
   }
   return out;
 }
-export function cleanInvoiceLines<T extends CleanableLine>(
+function cleanInvoiceLinesInner<T extends CleanableLine>(
   lines: T[] | null | undefined,
   opts: { invoiceTotalCents?: number | null } = {},
 ): T[] {
@@ -1363,4 +1363,108 @@ function parseExceptionRow(rawLine: string): InvoiceLineInput | null {
     qty,
     unitCostCents: money.length ? money[money.length - 1] : 0,
   };
+}
+
+// --- Winner-path finalization (live /scan) ---
+const PAYMENT_JUNK_RE=/\b(visa\s?card|visa|master\s?card|amex|american express|discover card|debit card|credit card|tender(ed)?|payment|amount tendered|change due|cash tendered|card number|auth(orization)? code|approved)\b/i;
+const HEADER_JUNK_RE=/(7[\s-]?eleven|welcome|thank you|store\s*#|register|cashier|transaction\s*#|receipt\s*#|phone|www\.|https?:|\b\d{3}[-. ]\d{3}[-. ]\d{4}\b|\b\d{1,2}[\/-]\d{1,2}[\/-]\d{2,4}\b|\b\d{1,2}:\d{2}\s*(am|pm)?\b|\b\d+\s+[A-Za-z ]+\b(street|avenue|road|boulevard|drive|lane|highway|st|ave|rd|blvd|dr|ln|hwy)\b\.?|\b[A-Za-z ]+,\s*[A-Z]{2}\s+\d{5}\b)/i;
+const SAVINGS_JUNK_RE=/\b(inst\.?\s*sv|instant savings?|savings?|discount|promo(tion)?|coupon|rebate|member price)\b/i;
+const lineAmt=(l:any)=>Math.abs(Number(l?.lineTotalCents)||Number(l?.totalCents)||((Number(l?.qty)||1)*(Number(l?.unitCostCents)||0))||0);
+const lineNet=(l:any)=>((Number(l?.qty)||1)*(Number(l?.unitCostCents)||0)||Number(l?.lineTotalCents)||0)-(Number(l?.discountCents)||0);
+function moneyInName(name:string){const m=[...String(name).matchAll(/-?\$?\s*(\d{1,3}(?:,\d{3})*\.\d{2})/g)];return m.length?Math.round(parseFloat(m[m.length-1][1].replace(/,/g,''))*100):0;}
+export function cleanInvoiceLines(lines:any[],opts?:any){
+  const total=Number(opts?.invoiceTotalCents)||0;
+  lines=(lines||[]).filter((l:any)=>!(total>0&&lineAmt(l)===total&&((String(l?.name||'').replace(/[^A-Za-z]/g,'').length<=6)||/emit|total/i.test(l?.name||'')))); const pricedSum=(lines||[]).filter((l:any)=>!SAVINGS_JUNK_RE.test(l?.name||'')).reduce((a:number,l:any)=>a+lineNet(l),0);
+  const savingsTotal=(lines||[]).filter((l:any)=>SAVINGS_JUNK_RE.test(l?.name||'')).reduce((a:number,l:any)=>a+(Math.abs(Number(l.discountCents)||0)||lineAmt(l)||moneyInName(l.name||'')),0);
+  const alreadyNet=false;
+  const out:any[]=[];
+  for(const l of lines||[]){
+    const name=String(l?.name||'');
+    if(!l?.barcode && (PAYMENT_JUNK_RE.test(name)||HEADER_JUNK_RE.test(name))) continue;
+    if(SAVINGS_JUNK_RE.test(name)){
+      if(/total savings/i.test(name)||alreadyNet) continue;
+      const amt=Math.abs(Number(l.discountCents)||0)||lineAmt(l)||moneyInName(name);
+      if(amt>0) out.push({...l,qty:1,unitCostCents:0,lineTotalCents:0,discountCents:amt});
+      continue;
+    }
+    out.push({...l});
+  }
+  let cleaned=cleanInvoiceLinesInner(out,opts); if(!cleaned.length) cleaned=out;
+  const merged:any[]=[];
+  for(const l of cleaned){
+    const name=String(l?.name||'');
+    if(!l?.barcode && (PAYMENT_JUNK_RE.test(name)||HEADER_JUNK_RE.test(name))) continue;
+    if((SAVINGS_JUNK_RE.test(name)||((Number(l.unitCostCents)||0)===0&&(Number(l.discountCents)||0)>0)) && lineAmt(l)===0){
+      const amt=Math.abs(Number(l.discountCents)||0)||moneyInName(name);
+      if(amt>0&&!alreadyNet){merged.push({...l,qty:1,unitCostCents:0,lineTotalCents:0,discountCents:amt}); continue;}
+      if(SAVINGS_JUNK_RE.test(name)) continue;
+    }
+    merged.push(l);
+  }
+  cleaned=merged;
+  if(total>0){
+    const tok=(n:string)=>new Set(String(n).toLowerCase().replace(/[^a-z0-9 ]/g,' ').split(/\s+/).filter((w:string)=>w.length>2));
+    let net=cleaned.reduce((a:number,l:any)=>a+lineNet(l),0);
+    while(net>total*1.02&&cleaned.length>1){
+      let idx=-1;
+      for(let i=cleaned.length-1;i>0&&idx<0;i--){
+        const a=lineAmt(cleaned[i]); if(a<=0) continue;
+        for(let j=0;j<i;j++){
+          const ti=tok(cleaned[i].name||''),tj=tok(cleaned[j].name||'');
+          const inter=[...ti].filter((w:string)=>tj.has(w)).length;
+          const overlap=inter/Math.max(1,Math.min(ti.size,tj.size));
+          if(overlap>=0.5){idx=i;break;}
+        }
+      }
+      if(idx<0) break;
+      net-=lineNet(cleaned[idx]); cleaned.splice(idx,1);
+    }
+  }
+  return cleaned;
+}
+export function supplementInvoiceLines(primary:any[],extra:any[],opts?:any){
+  const base=cleanInvoiceLines(primary||[],opts);
+  const priced=base.filter((l:any)=>lineAmt(l)>0).length;
+  const total=Number(opts?.invoiceTotalCents)||0;
+  const net=base.reduce((a:number,l:any)=>a+lineNet(l),0);
+  if(priced>=12) return base;
+  if(total>0&&priced>=4&&net>=total*0.6) return base;
+  const amounts=new Set(base.map((l:any)=>lineAmt(l)).filter((a:number)=>a>0));
+  const filtered=(extra||[]).filter((l:any)=>!amounts.has(lineAmt(l)));
+  return cleanInvoiceLines(supplementInvoiceLinesInner(base,filtered,opts),opts);
+}
+export function plausibleInvoiceNumber(value:any,...money:any[]){
+  const v=plausibleInvoiceNumberInner(value); if(!v) return v;
+  const digits=String(v).replace(/\D/g,'');
+  for(const m of money.flat()){if(Number(m)>0&&digits===String(Math.round(Number(m)))) return '';}
+  return v;
+}
+function simpleReceiptLines(text:string){
+  const out:any[]=[]; let pending='';
+  for(const raw of String(text||'').split(/\r?\n/)){
+    const line=raw.trim(); if(!line) continue;
+    const m=line.match(/^(.*?)[\s:]+-?\$?(\d{1,3}(?:,\d{3})*\.\d{2})\s*[TF]?$/);
+    const priceOnly=line.match(/^-?\$?(\d{1,3}(?:,\d{3})*\.\d{2})\s*[TF]?$/);
+    let name='',amt=0;
+    if(m){name=m[1].trim();amt=Math.round(parseFloat(m[2].replace(/,/g,''))*100);}
+    else if(priceOnly&&pending){name=pending;amt=Math.round(parseFloat(priceOnly[1].replace(/,/g,''))*100);pending='';}
+    else {pending=line;continue;}
+    pending='';
+    name=name.replace(/^\d{8,14}\s+/,'').replace(/\s+\d+\s*@\s*\$?[\d.]+$/,'').trim();
+    let qty=1; const qm=name.match(/^(\d+)\s*(?:x|@)\s+(.+)$/i); if(qm){qty=Number(qm[1])||1;name=qm[2].trim();}
+    if(amt<=0||amt>200000||!/[A-Za-z]{3}/.test(name)) continue;
+    if(PAYMENT_JUNK_RE.test(name)||HEADER_JUNK_RE.test(name)||SAVINGS_JUNK_RE.test(name)||/^(subtotal|total|tax|balance|amount due)\b/i.test(name)) continue;
+    out.push({name,qty,unitCostCents:Math.round(amt/qty),lineTotalCents:amt,discountCents:0});
+  }
+  return out;
+}
+export function parseOcrText(text:string,...rest:any[]){
+  let result:any; let err:any=null; try{result=(parseOcrTextInner as any)(text,...rest);}catch(e){err=e;result={lines:[]};}
+  const priced=(result?.lines||[]).filter((l:any)=>lineAmt(l)>0).length;
+  const totalMatch=String(text||'').match(/total[^0-9]*([0-9,]+\.[0-9]{2})/i);
+  const totalCents=totalMatch?Math.round(parseFloat(totalMatch[1].replace(/,/g,''))*100):0;
+  const retail=/7[\s-]?eleven/i.test(text||'')||(totalCents>0&&totalCents<=20000);
+  if(retail&&priced<4){const simple=simpleReceiptLines(text); if(simple.length>=4&&simple.length>priced) return {...result,lines:simple,totalCents:result?.totalCents||totalCents};}
+  if(err) throw err;
+  return result;
 }

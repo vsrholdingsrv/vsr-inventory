@@ -406,6 +406,7 @@ finally { setBusy(false); }
     <div>
       <div className="card">
         <h2>Invoice Scan</h2>
+<p className="scan-build">build web {(import.meta as any).env?.VITE_BUILD_COMMIT}</p>
         <button disabled={busy} onClick={async()=>{try{const list=await savedDrafts();setHistory(list);setMessage(list.length?'Select a draft to reopen.':'No saved drafts.')}catch(e){setError(String(e))}}}>Saved drafts</button>
         {history.map(d=><div key={d.id}><button disabled={busy} onClick={async()=>{try{setDraft(await reopenDraft(d.id));setHistory([]);setShowManual(false);setMessage('Reopened saved draft.')}catch(e){setError(String(e))}}}>{d.supplier} · {new Date(d.created_at).toLocaleString()} · {d.id.slice(0,8)}</button></div>)}
         <p className="muted">

@@ -54,3 +54,30 @@ describe('POST /invoices/scan live payload (Vision reader)', () => {
     expect(coke.length).toBe(1);
   });
 });
+
+describe('live winner path regressions',()=>{
+ it('United: 13 clean Vision lines, phone garbled duplicates not supplemented, invoice# not total cents',async()=>{
+  const amounts=[10111,20222,30333,40444,5055,6066,7077,8088,9099,11111,22222,33333,359414-10111-20222-30333-40444-5055-6066-7077-8088-9099-11111-22222-33333]; const names=['COKE','PEPSI','SPRITE','FANTA','DORITOS','LAYS','SNICKERS','TWIX','SKITTLES','GATORADE','MONSTER','RED BULL','WATER'];
+  const fmt=(c:number)=>(c/100).toFixed(2);
+  const vision=['UNITED DISTRIBUTORS',...amounts.map((a,i)=>`${100000+i} ${names[i]} CASE 1 ${fmt(a)} ${fmt(a)}`),'SUBTOTAL 3594.14','TOTAL 3594.14'].join('\n');
+  const phone=['UNITED DISTRIBUTORS',...amounts.slice(0,7).map((a,i)=>`${900000+i} IT3M${i} C4SE 1 ${fmt(a)} ${fmt(a)}`),'TOTAL 3594.14'].join('\n');
+  const res=await scan(vision,phone); expect(res.status).toBe(201);
+  expect(res.body.lines).toHaveLength(13);
+  expect(String(res.body.invoiceNumber??'')).not.toBe('359414');
+ });
+ it('7-Eleven: 4 header garbage rows dropped, items in raw extracted, total 13.40',async()=>{
+  const text=['7-ELEVEN 12345','123 Main Street 1.23','555-123-4567 5.55','01/01/2027 10:30 AM 1.30','COCA COLA 20OZ 2.49','LAYS CHIPS 1.99','SNICKERS BAR 1.29','HOT DOG 3.49','COFFEE LARGE 2.99','SUBTOTAL 12.25','TAX 1.15','TOTAL 13.40'].join('\n');
+  const res=await scan(text,text); expect(res.status).toBe(201);
+  expect(res.body.totalCents).toBe(1340);
+  expect(res.body.lines.length).toBeGreaterThanOrEqual(5);
+  expect(res.body.lines.some((l:any)=>/Main Street|555|ELEVEN/i.test(l.name??l.description??''))).toBe(false);
+ });
+ it('Sam: savings become discount, VISA dropped, header subtotal/total corrected to net',async()=>{
+  const text=["SAM'S CLUB",'123456 ITEM A 1 1187.79 1187.79','INSTANT SAVINGS -30.00','SUBTOTAL 1187.79','TOTAL 1167.79','VISA 1167.79'].join('\n');
+  const res=await scan(text,text); expect(res.status).toBe(201);
+  expect(res.body.lines).toHaveLength(1);
+  expect(res.body.lines[0].discount_cents).toBe(3000);
+  expect(res.body.subtotalCents).toBe(115779);
+  expect(res.body.totalCents).toBe(115779);
+ });
+});
