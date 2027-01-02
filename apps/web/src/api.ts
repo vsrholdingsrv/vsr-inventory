@@ -1615,14 +1615,14 @@ async function imageStripsForVision(image: Blob): Promise<string[] | undefined> 
     const bmp = await createImageBitmap(image);
     const { width, height } = bmp;
     if (height < 600 || width < 200) return undefined;
-    const stripH = Math.ceil(height * 0.3);
-    const step = Math.ceil(height * 0.14);
+    const stripH = Math.ceil(height * 0.2);
+    const step = Math.max(1, Math.floor((height - stripH) / 5));
     const strips: string[] = [];
     for (let y = 0; y < height; y += step) {
       const h = Math.min(stripH, height - y);
       if (h < height * 0.15) break;
       const canvas = document.createElement('canvas');
-      const scale = Math.min(2, Math.max(1, 2000 / width)); canvas.width = Math.round(width * scale); canvas.height = Math.round(h * scale);
+      const scale = Math.min(2, Math.max(1, 2400 / width)); canvas.width = Math.round(width * scale); canvas.height = Math.round(h * scale);
       const ctx = canvas.getContext('2d');
       if (!ctx) return undefined;
       ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high'; ctx.drawImage(bmp, 0, y, width, h, 0, 0, canvas.width, canvas.height);

@@ -189,21 +189,34 @@ function rowsSimilar(a: string, b: string): boolean {
   return ta.filter((x) => tb.has(x)).length / Math.max(ta.length, tb.size) >= 0.75;
 }
 export function mergeStripRows(strips: string[][]): string[] {
-  const merged: string[] = [];
-  for (const strip of strips) {
-    const rows = strip.map((r) => r.trim()).filter(Boolean);
-    if (!rows.length) continue;
-    if (!merged.length) { merged.push(...rows); continue; }
+  let merged: string[] = [];
+  for (const rows of strips) {
+    const clean = rows.map((r) => r.trim()).filter(Boolean);
+    if (!clean.length) continue;
+    if (!merged.length) { merged = [...clean]; continue; }
+    // Fuzzy suffix/prefix alignment: overlap rows are re-OCR'd, so prices/names
+    // vary between strips. Pick the largest overlap whose rows mostly match,
+    // instead of requiring near-exact matches (which failed live and duplicated
+    // half of every strip, ballooning the merged set until it was discarded).
+    const maxK = Math.min(merged.length, clean.length, 80);
     let overlap = 0;
-    const maxK = Math.min(merged.length, Math.max(1, Math.ceil(rows.length * 0.65)), 60);
     for (let k = maxK; k >= 1; k--) {
       let matches = 0;
-      for (let i = 0; i < k; i++) if (rowsSimilar(merged[merged.length - k + i], rows[i])) matches++;
-      if (matches === k || (k >= 3 && matches >= k - 1)) { overlap = k; break; }
+      for (let i = 0; i < k; i++) if (rowsSimilar(merged[merged.length - k + i], clean[i])) matches++;
+      if (k === 1 ? matches === 1 : matches >= Math.max(2, Math.ceil(k * 0.6))) { overlap = k; break; }
     }
-    if (overlap > 0) { const q=(r:string)=>(/\$?\d+\.\d{2}/.test(r)?4:0)+(r.match(/[A-Za-z]{3,}/g)?.length??0)-((r.match(/[^A-Za-z0-9 $.,%\/-]/g)?.length??0)*2); for(let i=0;i<overlap;i++){const idx=merged.length-overlap+i; if(q(rows[i])>q(merged[idx])) merged[idx]=rows[i];} merged.push(...rows.slice(overlap)); } else { const tail = merged.slice(-Math.max(rows.length, 20)); merged.push(...rows.filter((r) => !tail.some((t) => rowsSimilar(t, r)))); }
+    for(let i=0;i<overlap;i++){const prev=merged[merged.length-overlap+i],next=clean[i];const score=(r:string)=>(/\d+\.\d{2}/.test(r)?2:0)+(/\d{8,}/.test(r)?2:0)+Math.min(2,r.length/40);if(score(next)>score(prev))merged[merged.length-overlap+i]=next;}
+    merged.push(...clean.slice(overlap));
   }
-  return merged;
+  // Drop near-duplicate rows left by imperfect overlap alignment (same row
+  // re-read in the next strip), keeping the first occurrence. Window-limited
+  // so legitimately repeated rows far apart on the invoice survive.
+  const out: string[] = [];
+  for (const row of merged) {
+    const dup = out.slice(-50).some((prev) => rowsSimilar(prev, row) && /\d/.test(row));
+    if (!dup) out.push(row);
+  }
+  return out;
 }
 export async function readInvoiceWithVisionTiled(imageBase64: string, stripBase64: string[] | undefined, apiKey: string, fetchFn: typeof fetch = fetch): Promise<{ text: string; rows: string[]; imageHeight: number; stripText?: string; debug?: any }> {
   const strips = (stripBase64 ?? []).filter((s) => s && s.trim()).slice(0, 6);
