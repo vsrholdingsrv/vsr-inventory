@@ -157,7 +157,7 @@ export function invoicesRouter(pool: Pool): Router {
             `INSERT INTO invoice_lines
                (invoice_scan_id, product_id, name, barcode, qty, unit_cost_cents, discount_cents, status, confirmed)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, FALSE)`,
-            [scanId, line.productId, line.name, line.barcode ?? null, Math.min(100000, Math.max(0, Math.round(line.qty || 0))), Math.min(500000, Math.max(0, Math.round(line.unitCostCents || 0))), line.status],
+            [scanId, line.productId, line.name, line.barcode ?? null, Math.min(100000, Math.max(0, Math.round(line.qty || 0))), Math.min(500000, Math.max(0, Math.round(line.unitCostCents || 0))), line.discountCents ?? 0, line.status],
           );
         }
         return draftShape;
