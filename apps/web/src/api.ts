@@ -252,8 +252,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     let detail = res.statusText;
     try {
-      const body = (await res.json()) as { message?: string; error?: string };
-      detail = body.message ?? body.error ?? detail;
+      const body = (await res.json()) as { message?: string; error?: string; details?: string };
+      detail = body.message ?? (body.details ? (body.error ?? detail) + ": " + body.details : body.error) ?? detail;
     } catch {
       // Keep the HTTP status text when the body is not JSON.
     }
@@ -1613,17 +1613,20 @@ function resolveDisplayTotal(row:any,reconciliation:any):number|undefined{const 
  * fuzzy strip alignment + dedupe handle the overlap duplicates.
  * taller in frame. Full photo still sent for header/total. Best-effort:
  * any failure returns undefined and the scan falls back to full-only. */
+/** Exactly six overlapping 30%-tall strips, last anchored to bottom. The old floor-step loop emitted a 7th tail strip for most pixel heights, which the API rejected depending only on photo dimensions. */
+export function visionStripRects(height: number): { y: number; h: number }[] {
+  if (height < 600) return [];
+  const stripH = Math.ceil(height * 0.3);
+  return Array.from({ length: 6 }, (_, i) => ({ y: Math.round((i * (height - stripH)) / 5), h: stripH }));
+}
+
 async function imageStripsForVision(image: Blob): Promise<string[] | undefined> {
   try {
     const bmp = await createImageBitmap(image);
     const { width, height } = bmp;
     if (height < 600 || width < 200) return undefined;
-    const stripH = Math.ceil(height * 0.3);
-    const step = Math.max(1, Math.floor((height - stripH) / 5));
     const strips: string[] = [];
-    for (let y = 0; y < height; y += step) {
-      const h = Math.min(stripH, height - y);
-      if (h < height * 0.15) break;
+    for (const { y, h } of visionStripRects(height)) {
       const canvas = document.createElement('canvas');
       const scale = Math.min(2, Math.max(1, 2400 / width)); canvas.width = Math.round(width * scale); canvas.height = Math.round(h * scale);
       const ctx = canvas.getContext('2d');
@@ -1632,7 +1635,6 @@ async function imageStripsForVision(image: Blob): Promise<string[] | undefined> 
       const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/jpeg', 0.922));
       if (!blob) return undefined;
       strips.push(await fileToBase64(blob));
-      if (y + h >= height) break;
     }
     return strips.length > 1 ? strips : undefined;
   } catch { return undefined; }
