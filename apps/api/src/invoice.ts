@@ -686,7 +686,7 @@ export function beverageRows(rows: string[]): InvoiceLineInput[] | null {
 }
 
 function aggregatePhoneLines(lines:any[]){const out:any[]=[];for(const l of lines||[]){const prev=out[out.length-1];if(prev&&prev.name===l.name&&(prev.barcode||0)===(l.barcode||0)&&Number(prev.unitCostCents||0)===Number(l.unitCostCents||0)&&Number(prev.qty)>0&&Number(l.qty)>0){prev.qty=Number(prev.qty)+Number(l.qty);if(prev.totalCents!=null||l.totalCents!=null)prev.totalCents=Number(prev.totalCents||0)+Number(l.totalCents||0);}else out.push({...l});}return out;}function stripPhoneLineTotals(lines:any[]){return (lines||[]).map((l:any)=>{const{totalCents,...rest}=l;return rest;});}
-export function parseOcrRows(rows: string[]): InvoiceLineInput[] { rows=splitMergedRowFragments(rows);
+export function parseOcrRows(rows: string[]): InvoiceLineInput[] { 
 
   if (/Haul\s*Total/i.test(rows.join(' ')) && /\bTON\b/.test(rows.join(' '))) return [];
   const beverage = beverageRows(rows);
