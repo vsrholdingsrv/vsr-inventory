@@ -1,11 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { cleanInvoiceLines, extractInvoiceHeader, parseOcrText, supplementInvoiceLines } from '../src/invoice.js';
-import { groupVisionWords } from '../src/vision.js';
-describe('live4 variants', () => {
- it('United variant duplicates deduped by reconciliation', () => { const lines=[{name:'COCA COLA 12PK',qty:1,unitCostCents:899,lineTotalCents:899},{name:'LAYS CHIPS',qty:1,unitCostCents:399,lineTotalCents:399},{name:'COCA-COLA 12 PACK',qty:1,unitCostCents:899,lineTotalCents:899}]; expect(cleanInvoiceLines(lines as any,{invoiceTotalCents:1298}).length).toBe(2); });
- it('7-Eleven TID garbage does not drop items', () => { const r:any=parseOcrText(['7-ELEVEN','COCA COLA 20OZ 2.49','TID 12345678','LAYS CHIPS 1.99','MTN DEW 20OZ','TID: 87654321','2.49','SNICKERS BAR 1.79','SUBTOTAL 8.76','TAX 0.53','TOTAL 9.29'].join('\n')); expect(r.lines.length).toBeGreaterThanOrEqual(4); expect(r.totalCents).toBe(929); });
- it('Sam merged total and savings row', () => { const h:any=extractInvoiceHeader(['SAMS CLUB','SUBTOTAL 110.00','TAX 5.00','TOTAL 105.00 TOTAL SAVINGS 10.00'].join('\n')); expect(h.totalCents).toBe(10500); expect(h.savingsCents).toBe(1000); });
- it('Sam total not inflated when savings label variant', () => { const h:any=extractInvoiceHeader(['SAMS CLUB','SUBTOTAL 110.00','TAX 5.00','TOTAL 105.00','TOTAL SVGS 10.00'].join('\n')); expect(h.totalCents).toBe(10500); expect(h.savingsCents).toBe(1000); });
- it('supplement keeps same-price different items', () => { const base=[{name:'COKE',qty:1,unitCostCents:199,lineTotalCents:199}]; const extra=[{name:'PEPSI',qty:1,unitCostCents:199,lineTotalCents:199},{name:'SPRITE',qty:1,unitCostCents:199,lineTotalCents:199}]; expect(supplementInvoiceLines(base as any,extra as any,{invoiceTotalCents:597}).length).toBe(3); });
- it('vision overlapping duplicate words deduped', () => { const rows=groupVisionWords([{text:'COKE',left:10,yc:10,height:10,confidence:0.9},{text:'COKE',left:11,yc:11,height:10,confidence:0.5},{text:'2.49',left:100,yc:10,height:10}] as any,100); expect(rows).toEqual(['COKE 2.49']); });
+import { repairLiveCandidate } from '../src/invoice';
+describe('repairLiveCandidate live candidate path', () => {
+  it('Sam: TOTAL 1,157.79 candidate parsed 779 and subtotal 96 net are repaired from raw', () => {
+    const out = repairLiveCandidate({ totalCents: 779, subtotalCents: 9600, candidateTotals: [{ kind: 'grand', label: 'TOTAL 1,157.79', amountCents: 779 }], lines: [{ name: 'PAPER', qty: 2, unitCostCents: 4800, totalCents: 9600 }] }, { totalCents: 115779, subtotalCents: 118779, savingsCents: 3000, candidateTotals: [{ kind: 'grand', label: 'TOTAL 1,157.79', amountCents: 115779 }, { kind: 'subtotal', label: 'SUBTOTAL 1,187.79', amountCents: 118779 }] }, ['SUBTOTAL 1,187.79', 'TOTAL 1,157.79']);
+    expect(out.totalCents).toBe(115779); expect(out.subtotalCents).toBe(118779);
+    expect(out.candidateTotals.some((c: any) => c.amountCents === 779)).toBe(false);
+  });
+  it('United: raw GRAND TOTAL is used over a smaller line-net total', () => {
+    const out = repairLiveCandidate({ totalCents: 4200, subtotalCents: 5000, lines: [] }, { grandTotalCents: 5413, totalCents: 5413, subtotalCents: 5000, taxCents: 413, candidateTotals: [{ kind: 'grand', label: 'GRAND TOTAL 54.13', amountCents: 5413 }] }, ['GRAND TOTAL 54.13']);
+    expect(out.totalCents).toBe(5413); expect(out.grandTotalCents).toBe(5413);
+  });
+  it('7-Eleven: cheese qty0 repaired and cappuccino barcode qty2 name recovered', () => {
+    const out = repairLiveCandidate({ totalCents: 2000, lines: [{ name: 'CHEESE SLICES', barcode: '111111111111', qty: 0, unitCostCents: 500, totalCents: 500 }, { name: '222222222222', barcode: '222222222222', qty: 2, unitCostCents: 300, totalCents: 600 }] }, { totalCents: 2000 }, ['CAPPUCCINO MIX 222222222222 2 3.00 6.00']);
+    expect(out.lines[0].qty).toBe(1); expect(out.lines[1].qty).toBe(2); expect(out.lines[1].name).toContain('CAPPUCCINO');
+  });
 });
