@@ -212,8 +212,7 @@ export async function readInvoiceWithVisionTiled(imageBase64: string, stripBase6
   const full = reads[0].status === 'fulfilled' ? reads[0].value : null;
   const stripReads = reads.slice(1).flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
   if (!full && !stripReads.length) throw reads[0].status === 'rejected' ? reads[0].reason : new Error('Google Vision could not read any text from this photo.');
-  const stripRows = mergeStripRows(stripReads.map((r) => (r.rows.length ? r.rows : r.text.split('
-'))));
+  const stripRows = mergeStripRows(stripReads.map((r) => (r.rows.length ? r.rows : r.text.split(String.fromCharCode(10)))));
   const rows = stripRows.length >= (full?.rows.length ?? 0) ? stripRows : full!.rows;
   return { text: full?.text ?? stripReads.map((r) => r.text).join('\n'), rows, imageHeight: full?.imageHeight ?? 0 };
 }
