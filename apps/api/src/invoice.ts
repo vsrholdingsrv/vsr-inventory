@@ -1452,7 +1452,7 @@ if(/^(invoice|tax|total|subtotal|balance|amount due|delivered|delivery|dur deliv
   if(total>0){
     const tok=(n:string)=>new Set(String(n).toLowerCase().replace(/[^a-z0-9 ]/g,' ').split(/\s+/).filter((w:string)=>w.length>2&&!['item','items','product','products','each','pack','case','box','bag','can','bottle','oz','lb','ct'].includes(w)));
     let net=cleaned.reduce((a:number,l:any)=>a+lineNet(l),0);
-    while(net>total*1.02&&net<=total*1.6&&cleaned.length>1){
+    const pruneFloor=Math.max(3,Math.ceil(cleaned.length*0.5)); while(net>total*1.02&&net<=total*1.6&&cleaned.length>pruneFloor){
       let idx=-1;
       for(let i=cleaned.length-1;i>0&&idx<0;i--){
         const a=lineAmt(cleaned[i]); if(a<=0) continue;
@@ -1460,10 +1460,10 @@ if(/^(invoice|tax|total|subtotal|balance|amount due|delivered|delivery|dur deliv
           const ti=tok(cleaned[i].name||''),tj=tok(cleaned[j].name||'');
           const inter=[...ti].filter((w:string)=>tj.has(w)).length;
           const overlap=inter/Math.max(1,Math.min(ti.size,tj.size));
-          if(overlap>=0.5||(((overlap>=0.4||inter>=2)||(cleaned[i].barcode&&cleaned[i].barcode===cleaned[j].barcode)) && Math.abs(lineAmt(cleaned[i])-lineAmt(cleaned[j]))<=Math.max(2,lineAmt(cleaned[i])*0.02))){idx=i;break;}
+        if((overlap>=0.85||(cleaned[i].barcode&&cleaned[i].barcode===cleaned[j].barcode&&overlap>=0.5))&&Math.abs(lineAmt(cleaned[i])-lineAmt(cleaned[j]))<=Math.max(2,lineAmt(cleaned[i])*0.02)){idx=i;break;}
         }
       }
-      if(idx<0) break;
+      if(idx<0||net-lineAmt(cleaned[idx])<total*0.98) break;
       net-=lineNet(cleaned[idx]); cleaned.splice(idx,1);
     }
   }
@@ -1562,6 +1562,12 @@ export function resolveTotalCents(totalCents?:number|null,expectedTotalCents?:nu
 export function selectFinalLines<T extends {name?:string;qty?:number;unitCostCents?:number;totalCents?:number;discountCents?:number}>(best:T[],merged:T[],totalCents=0):T[]{
   const b=cleanInvoiceLines(best as any) as T[]; const m=cleanInvoiceLines(merged as any) as T[];
   if(!m.length) return b; if(!b.length) return m; if(b.length>=8 && m.length<=b.length*0.6) return b;
-  if(m.length>Math.max(b.length*1.5,b.length+8)){const net=(xs:any[])=>xs.reduce((a,l)=>a+Math.max(0,(l.totalCents??l.qty*l.unitCostCents)-(l.discountCents??0)),0); if(!(totalCents>0&&net(b)<totalCents*0.5&&net(m)>=totalCents*0.5&&net(m)<=totalCents*1.35)) return b;}
+  if(m.length>Math.max(b.length*1.5,b.length+8)){const net=(xs:any[])=>xs.reduce((a,l)=>a+Math.max(0,(l.totalCents??l.qty*l.unitCostCents)-(l.discountCents??0)),0); if(!(totalCents>0&&net(m)>=totalCents*0.85&&net(m)<=totalCents*1.15&&(net(b)<totalCents*0.5||b.length<=3||m.length>=b.length*2))) return b;}
+  if(totalCents>0){const netOf=(xs:any[])=>xs.reduce((a,l)=>a+Math.max(0,(l.totalCents??l.qty*l.unitCostCents)-(l.discountCents??0)),0);const nb=netOf(b as any),nm=netOf(m as any);const mOk=nm>=totalCents*0.85&&nm<=totalCents*1.15;const bOk=nb>=totalCents*0.85&&nb<=totalCents*1.15;
+    // United live: final collapsed to 3 while merged reconciled to $3594.14 -- expand.
+    if(mOk&&m.length>=Math.max(8,b.length*2)) return m;
+    // Sam's live: 18 items/subtotal $1157.79/savings $8.80/total $1148.99 but final 14 -- fuller reconciling set wins.
+    if(mOk&&nm<=totalCents*1.02&&m.length>b.length) return m;
+    if(bOk&&!mOk&&b.length>=8) return b;}
   return lineSetScore(m as any,totalCents)>lineSetScore(b as any,totalCents)?m:b;
 }
