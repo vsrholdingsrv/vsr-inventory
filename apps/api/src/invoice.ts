@@ -269,7 +269,7 @@ export function dedupeInvoiceLines(lines: InvoiceLineInput[]): InvoiceLineInput[
   const seen = new Set<string>();
   const out: InvoiceLineInput[] = [];
   for (const line of lines) {
-    const descKey = line.name.toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
+    const descKey = line.name.toUpperCase().replace(/^\s*RAW[- ]+/, ' ').replace(/[^A-Z0-9]+/g, ' ').trim();
     const key = line.barcode
       ? `b:${line.barcode}:${line.qty}:${line.unitCostCents}`
       : `d:${descKey}:${line.qty}:${line.unitCostCents}`;
@@ -544,7 +544,7 @@ export function extractInvoiceHeader(text: string): InvoiceHeader {
     else if (/(grand\s*total|invoice\s*total|order\s*total|net\s*total|total\s*due|balance\s*due|amount\s*due|total\b|total\b)/i.test(line)) { if(!/category|department|section|group/i.test(line)||/grand/i.test(line))totalCandidates.push(amount); if (/(grand|invoice|order|net)\s*total|total\s*due|amount\s*due|balance\s*due/i.test(line)) grandCandidates.push(amount); candidateTotals.push({label:line.trim().slice(0,80),amountCents:amount,kind:'grand'}); }
   }
   let totalCents: number | undefined;
-  const grandTotalCents = grandCandidates.some((c) => c > 0) ? Math.max(...grandCandidates.filter((c) => c > 0)) : undefined; totalCandidates = totalCandidates.filter((c) => c > 0);
+  let grandTotalCents = grandCandidates.some((c) => c > 0) ? Math.max(...grandCandidates.filter((c) => c > 0)) : undefined; totalCandidates = totalCandidates.filter((c) => c > 0);
   const knownSavings = savingsSummaryCents ?? instantSavingsCents ?? 0;
   if (grandTotalCents) {
     const netDue = grandTotalCents - (taxCents ?? 0) - (surchargeCents ?? 0);
@@ -584,7 +584,9 @@ export function extractInvoiceHeader(text: string): InvoiceHeader {
   } else if (subtotalCents !== undefined) {
     totalCents = subtotalCents - (savingsCents ?? 0) + (taxCents ?? 0) + (surchargeCents ?? 0);
   }
+  { const grandCand = grandTotalCents ?? candidateTotals.find((c) => c.kind === 'grand')?.amountCents; if (grandCand !== undefined && subtotalCents !== undefined && grandCand === subtotalCents && ((surchargeCents ?? 0) > 0 || (taxCents ?? 0) > 0)) { const correctedGrand = subtotalCents + (taxCents ?? 0) + (surchargeCents ?? 0) - (savingsCents === surchargeCents ? 0 : (savingsCents ?? 0)); if (savingsCents === surchargeCents) savingsCents = undefined; if (correctedGrand > grandCand) { for (const c of candidateTotals) if (c.kind === 'grand' && c.amountCents === grandCand) c.amountCents = correctedGrand; grandTotalCents = correctedGrand; } } }
   if (grandTotalCents) totalCents = grandTotalCents;
+  if (savingsCents && subtotalCents !== undefined && totalCents !== undefined) { const netTotal = subtotalCents + (taxCents ?? 0) + (surchargeCents ?? 0) - savingsCents; if (netTotal > 0 && Math.abs(totalCents - netTotal) > 2 && Math.abs(totalCents - netTotal) <= 25) { for (const c of candidateTotals) if ((c.kind === 'total' || c.kind === 'grand') && Math.abs(c.amountCents - totalCents) <= 2) c.amountCents = netTotal; totalCents = netTotal; } }
   if (!savingsCents && subtotalCents !== undefined && totalCents !== undefined) { const diff = subtotalCents + (taxCents ?? 0) + (surchargeCents ?? 0) - totalCents; if (diff > 0 && diff <= subtotalCents * 0.4 ) savingsCents = diff; }
   return {
     supplier: extractSupplier(raw, lines),
@@ -721,9 +723,9 @@ export function chooseBestLineSet(candidates: InvoiceLineInput[][], totalCents?:
 export function parseVisionInvoice(text: string, rows: string[]): ExtractedInvoice {
   const header = extractInvoiceHeader(text);
   const rawLines = text.split('\n').map((x) => x.trim()).filter(Boolean);
-  const isException = /exception|net received/i.test(text) || (/delivered/i.test(text) && /returned/i.test(text)) || /7\s*-?\s*eleven/i.test(text);
+  const isException = /exception|net received/i.test(text) || (/delivered/i.test(text) && /returned/i.test(text));
   const exceptionLines = isException ? [...rows, ...rawLines].map((r) => { const l = parseExceptionRow(r); return l && l.qty >= 0 && !/^(final|exception|upc|description|grand total|subtotal|total|balance|amount due)/i.test(l.name) ? l : null; }).filter((l): l is InvoiceLineInput => Boolean(l)) : [];
-  const rawBest = chooseBestLineSet([parseOcrRows(rows), parseOcrRows(rawLines), exceptionLines], header.totalCents); const excNames = new Set(exceptionLines.map((l:any)=>l.name.toLowerCase().replace(/[^a-z0-9]/g,''))); const bestLines = isException && exceptionLines.length ? rawBest.filter((l:any)=>excNames.has(l.name.toLowerCase().replace(/[^a-z0-9]/g,''))) : rawBest; const lines = isException ? (bestLines.length ? bestLines : exceptionLines) : bestLines;
+  const rawBest = chooseBestLineSet([parseOcrRows(rows), parseOcrRows(rawLines), exceptionLines], header.totalCents); const excNames = new Set(exceptionLines.map((l:any)=>l.name.toLowerCase().replace(/[^a-z0-9]/g,''))); const bestLines = isException && exceptionLines.length ? rawBest.filter((l:any)=>excNames.has(l.name.toLowerCase().replace(/[^a-z0-9]/g,''))) : rawBest; const lines = isException ? dedupeVisionLines([...exceptionLines, ...bestLines]) : bestLines;
   return { ...header, lines: cleanInvoiceLines(lines, { invoiceTotalCents: header.totalCents }) };
 }
 
@@ -1274,7 +1276,7 @@ export function mergeInvoiceHeader<T extends Record<string, any>>(extracted: T, 
 }
 const JUNK_LINE_RE = /^(.*(subtotal|grand total|total cases|pallets? delivered|delivered total).*|visa|master\s?card|amex|american express|discover|debit|credit( card)?|card( payment)?|payment|tender(ed)?|cash|change( due)?|amount (due|paid|tendered)|balance( due)?|inst\.?\s*(sv|savings?)?|instant savings?|total savings?|you saved|savings? total)\b/i;
 const SAVINGS_ANY_RE = /\b(inst\.?\s*sv|instant\s+savings?|savings?|discount|promo(?:tion)?|coupon|rebate|markdown)\b/i;
-function skeleton(name: string): string { return name.toLowerCase().replace(/[^a-z0-9]/g, '').replace(/(.)\1+/g, '$1'); }
+function skeleton(name: string): string { return name.replace(/^\s*raw[-\s]+/i,'').replace(/^\s*\d{3,}[-\s]+/,'').toLowerCase().replace(/[^a-z0-9]/g, '').replace(/(.)\1+/g, '$1'); }
 function preprocessLines<T extends Record<string, any>>(lines: T[]): T[] {
   const kept: T[] = [];
   for (const raw of lines) {
@@ -1315,7 +1317,7 @@ function cleanInvoiceLinesInner<T extends CleanableLine>(
     if ((l.qty ?? 0) === 0 && !(l as any).note) (l as any).note = 'Net 0 exception - verify quantity';
     if (SUMMARY_NAME_RE.test(l.name) || SAVINGS_SUMMARY_RE.test(l.name)) continue;
     if (/\b(cases?|pallets?)\b/i.test(l.name) && /\b(total|delivered|count)\b/i.test(l.name)) continue;
-    if (HEADER_GARBAGE_RE.test(l.name) && !l.barcode) continue;
+    l.name = l.name.replace(/^exception(?:\s+report)?\b\s*[-:]*\s*/i, '').trim(); if (!l.name) continue; if (/^\W*(7\s*-?\s*)?eleven\b/i.test(l.name)) continue; if (HEADER_GARBAGE_RE.test(l.name) && !l.barcode) continue;
     if (/^(final|exception|upc)\b/i.test(l.name) && !l.barcode) continue;
     if (/\b(eleven|exception)\b/i.test(l.name) && !l.barcode) continue;
     const amt = Math.abs(lineTotal(l));
@@ -1519,7 +1521,7 @@ export function dedupeVisionLines<T extends {name?:string;qty?:number;unitCostCe
       const a=toks(String(o.name||'')),b=toks(String(l.name||''));
       if(!a.size||!b.size) return String(o.name||'').toLowerCase()===String(l.name||'').toLowerCase();
       const inter=[...a].filter(w=>b.has(w)).length;
-      return inter===Math.min(a.size,b.size) && a.size===b.size;
+      return inter===Math.min(a.size,b.size) && Math.abs(a.size-b.size)<=1;
     });
     if(dup){ dup.discountCents=Math.max(Number(dup.discountCents||0),Number(l.discountCents||0)); continue; }
     out.push({...l});

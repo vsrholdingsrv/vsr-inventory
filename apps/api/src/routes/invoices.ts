@@ -529,6 +529,7 @@ if (!extracted) throw new Error('no invoice lines extracted');
       );
       res.status(201).json({
         ...draft,
+      savingsCents: extracted.savingsCents ?? null,
         lines,
         warnings: [
           ...(await draftWarnings(pool, draft, matched, catalog)),
@@ -656,6 +657,7 @@ router.post('/text', async (req: Request, res: Response, next: NextFunction) => 
     );
     res.status(201).json({
       ...draft,
+      savingsCents: extracted.savingsCents ?? null,
       lines,
       warnings: await draftWarnings(pool, draft, matched, catalog),
       reconciliation: reconcileInvoice(body.text, matched),

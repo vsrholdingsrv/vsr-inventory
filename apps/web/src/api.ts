@@ -133,6 +133,7 @@ export interface InvoiceDraft { debug?: any;
   invoiceNumber?: string;
   invoiceDate?: string;
   subtotalCents?: number;
+  savingsCents?: number;
   taxCents?: number;
   surchargeCents?: number;
   totalCents?: number;
@@ -554,6 +555,7 @@ export async function reopenDraft(id:string){
 interface InvoiceDraftRow {
   invoiceDate?: string;
   subtotalCents?: number;
+  savingsCents?: number;
   totalCents?: number;
   taxCents?: number;
   surchargeCents?: number;
@@ -587,6 +589,7 @@ function mapInvoiceDraft(row: InvoiceDraftRow): InvoiceDraft {
     invoiceDate: row.invoiceDate,
     debug: (row as any).debug,
     subtotalCents: row.subtotalCents ?? undefined,
+    savingsCents: row.savingsCents ?? (row as any).debug?.rawHeader?.savingsCents ?? undefined,
     totalCents: row.totalCents ?? row.reconciliation?.expectedTotalCents ?? undefined,
     taxCents: row.taxCents ?? undefined,
     surchargeCents: row.surchargeCents ?? undefined,
