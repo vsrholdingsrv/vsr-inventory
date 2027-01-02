@@ -172,3 +172,47 @@ export async function readInvoiceWithVision(
     imageHeight,
   };
 }
+
+/** Tiled OCR: browser sends overlapping horizontal strips; each strip is
+ * read alone (text ~2.5x taller in frame), strip rows merge in order with
+ * overlap de-duplicated, header/total text comes from the full read. */
+function normRow(s: string): string {
+  return s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+function rowsSimilar(a: string, b: string): boolean {
+  const na = normRow(a); const nb = normRow(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  const ta = na.split(' '); const tb = new Set(nb.split(' '));
+  const nums = (t: string[]) => t.filter((x) => /\d/.test(x)).sort().join(',');
+  if (nums(ta) !== nums([...tb])) return false;
+  return ta.filter((x) => tb.has(x)).length / Math.max(ta.length, tb.size) >= 0.75;
+}
+export function mergeStripRows(strips: string[][]): string[] {
+  const merged: string[] = [];
+  for (const strip of strips) {
+    const rows = strip.map((r) => r.trim()).filter(Boolean);
+    if (!rows.length) continue;
+    if (!merged.length) { merged.push(...rows); continue; }
+    let overlap = 0;
+    const maxK = Math.min(merged.length, rows.length, 60);
+    for (let k = maxK; k >= 1; k--) {
+      let matches = 0;
+      for (let i = 0; i < k; i++) if (rowsSimilar(merged[merged.length - k + i], rows[i])) matches++;
+      if (matches === k || (k >= 3 && matches >= k - 1)) { overlap = k; break; }
+    }
+    merged.push(...rows.slice(overlap));
+  }
+  return merged;
+}
+export async function readInvoiceWithVisionTiled(imageBase64: string, stripBase64: string[] | undefined, apiKey: string, fetchFn: typeof fetch = fetch): Promise<{ text: string; rows: string[]; imageHeight: number }> {
+  const strips = (stripBase64 ?? []).filter((s) => s && s.trim()).slice(0, 6);
+  if (!strips.length) return readInvoiceWithVision(imageBase64, apiKey, fetchFn);
+  const reads = await Promise.allSettled([imageBase64, ...strips].map((img) => readInvoiceWithVision(img, apiKey, fetchFn)));
+  const full = reads[0].status === 'fulfilled' ? reads[0].value : null;
+  const stripReads = reads.slice(1).flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
+  if (!full && !stripReads.length) throw reads[0].status === 'rejected' ? reads[0].reason : new Error('Google Vision could not read any text from this photo.');
+  const stripRows = mergeStripRows(stripReads.map((r) => r.rows));
+  const rows = stripRows.length >= (full?.rows.length ?? 0) ? stripRows : full!.rows;
+  return { text: full?.text ?? stripReads.map((r) => r.text).join('\n'), rows, imageHeight: full?.imageHeight ?? 0 };
+}
