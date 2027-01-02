@@ -643,7 +643,7 @@ finally { setBusy(false); }
                 carefully before posting.
               </p>
             )}
-            {draft.debug && <div style={{fontSize:12,opacity:.85}}>Debug build {draft.debug.build} path {draft.debug.path} reader {draft.debug.reader} finalize:{String(!!draft.debug.finalize)} candidates {JSON.stringify(draft.debug.candidates)} rawHeader {JSON.stringify(draft.debug.rawHeader)}</div>}<p>{draft.lines.length} rows · Discounts ${((draft.savingsCents||0)/100).toFixed(2)} · Net of priced rows ${draft.lines.reduce((s,l)=>s+l.cost*l.qty,0).toFixed(2)}</p>
+            {draft.debug && <div style={{fontSize:12,opacity:.85}}>Debug build {draft.debug.build} path {draft.debug.path} reader {draft.debug.reader} finalize:{String(!!draft.debug.finalize)} candidates {JSON.stringify({...draft.debug.candidates,candidateTotals:[...new Map(((draft.debug.candidates as any)?.candidateTotals??[]).map((c:any)=>[c.kind+'|'+c.amountCents+'|'+c.label,c])).values()]})} rawHeader {JSON.stringify(draft.debug.rawHeader)}</div>}<p>{draft.lines.length} rows · Discounts ${((draft.savingsCents||0)/100).toFixed(2)} · Net of priced rows ${draft.lines.reduce((s,l)=>s+l.cost*l.qty,0).toFixed(2)}</p>
           {draft.warnings && draft.warnings.length > 0 && (
             <div className="notice">
               <strong>Check before posting:</strong>
