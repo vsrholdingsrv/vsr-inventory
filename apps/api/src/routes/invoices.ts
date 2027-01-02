@@ -1,7 +1,7 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { Pool } from 'pg';
 import { z } from 'zod';
-import { readInvoiceWithVision } from '../vision';
+import { readInvoiceWithVisionTiled } from '../vision';
 import { readInvoiceWithOpenAi } from '../openai';
 import {
   cleanInvoiceLines, capDiscountsToSavings,
@@ -29,7 +29,7 @@ const scanSchema = z.object({
   /** Cleaned photo (PNG) sent by the browser — read by Vision/OpenAI on the
    * server. The browser sends the cleaned image, not the original file:
    * an iPhone photo is HEIC, which Vision cannot read (v0.1.12). */
-  imageBase64: z.string().optional(),
+  imageBase64: z.string().optional(), imageStripsBase64: z.array(z.string()).max(6).optional(),
   /** OCR text read from the photo by Tesseract.js in the browser. */
   ocrText: z.string().optional(),
   /** Rows rebuilt from Tesseract word positions (see InvoiceScan). */
@@ -391,7 +391,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
         const visionKey = process.env.GOOGLE_VISION_API_KEY;
     if (body.imageBase64 && visionKey) {
       try {
-        const vision = await readInvoiceWithVision(body.imageBase64, visionKey);
+        const vision = await readInvoiceWithVisionTiled(body.imageBase64, body.imageStripsBase64, visionKey);
         visionText=vision.text??''; const visionParsed = parseVisionInvoice(vision.text, vision.rows); cand.vision=visionParsed.lines.length;
         const visionLines = visionParsed.lines;
         if (visionLines.length > 0) {
