@@ -1606,8 +1606,11 @@ export async function hosted(action: 'status'|'checkout'|'portal', plan?: 'core'
 }
 function resolveDisplayTotal(row:any,reconciliation:any):number|undefined{const raw=row?.debug?.rawHeader??{};const total=Number(row?.totalCents??raw.totalCents??0)||undefined;const sub=Number(row?.subtotalCents??raw.subtotalCents??0)||0;const sav=Number(row?.savingsCents??raw.savingsCents??0)||0;const tax=Number(row?.taxCents??raw.taxCents??0)||0;const sur=Number(row?.surchargeCents??raw.surchargeCents??0)||Number((((row?.candidateTotals??raw.candidateTotals)??[]).find((c:any)=>/surcharge|fuel/i.test(String(c?.kind??"")+" "+String(c?.label??"")))?.amountCents)??0)||0;const lineNet=(Array.isArray(row?.lines)?row.lines:[]).reduce((a:number,l:any)=>a+Math.max(0,Math.round(Number(l?.qty??l?.quantity??1)*Number(l?.unitCostCents??l?.unit_cost_cents??l?.costCents??0))-Number(l?.discountCents??0)),0);const post=sav>0&&lineNet>0&&(Math.abs(lineNet-(sub+sav))<=Math.max(100,sub*0.02)||Math.abs(lineNet-sub)<=Math.max(100,sub*0.02));let derived=sub>0?(post?sub+tax+sur:sub-sav+tax+sur):0; while(derived>0&&lineNet>derived*1.6&&Math.abs(derived+100000-lineNet)<Math.abs(derived-lineNet))derived+=100000;const cand=[row?.expectedTotalCents,raw.expectedTotalCents,raw.grandTotalCents,reconciliation?.expectedTotalCents,...(((row?.candidateTotals??raw.candidateTotals)??[]).filter((c:any)=>/grand|total/i.test(String(c?.kind??"")+" "+String(c?.label??""))).map((c:any)=>c?.amountCents))].map((v:any)=>Number(v??0)).filter((v:number)=>v>0);if(total){const suf=[...cand,derived].filter(v=>v>total&&String(v).endsWith(String(total)));if(suf.length)return suf[0];if(sur>0&&derived===total+sur)return derived;if(cand[0]&&total<cand[0]*0.5)return cand[0];if(derived>0&&total<derived*0.5)return derived;return total;}return cand[0]??(derived>0?derived:undefined);}
 
-/** Tiled OCR: slice the photo into 4 overlapping horizontal strips (40% of
- * height each, stepping 20%) so Vision reads each band with text ~2.5x
+/** Tiled OCR: slice the photo into 6 overlapping horizontal strips (30% of
+ * height each, stepping 14%, so >half of each strip overlaps the next)
+ * so Vision reads each band with text ~2.5x. The 4a8c30b low-overlap
+ * 20% strips regressed live (United 3 garbage, Sam 14, 7-Eleven 2);
+ * fuzzy strip alignment + dedupe handle the overlap duplicates.
  * taller in frame. Full photo still sent for header/total. Best-effort:
  * any failure returns undefined and the scan falls back to full-only. */
 async function imageStripsForVision(image: Blob): Promise<string[] | undefined> {
@@ -1615,7 +1618,7 @@ async function imageStripsForVision(image: Blob): Promise<string[] | undefined> 
     const bmp = await createImageBitmap(image);
     const { width, height } = bmp;
     if (height < 600 || width < 200) return undefined;
-    const stripH = Math.ceil(height * 0.2);
+    const stripH = Math.ceil(height * 0.3);
     const step = Math.max(1, Math.floor((height - stripH) / 5));
     const strips: string[] = [];
     for (let y = 0; y < height; y += step) {

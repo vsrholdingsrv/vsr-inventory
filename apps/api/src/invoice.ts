@@ -1568,13 +1568,18 @@ export function selectFinalLines<T extends {name?:string;qty?:number;unitCostCen
   // 7-Eleven 3 header fragments. The merged strip set was discarded by a <=60 cap
   // and an 85%-of-total gate, falling back to a single strip. Prefer the merged
   // set whenever it is fuller and its net is closer to the invoice total (or,
-  // with no total, materially fuller with more priced value).
-  if(totalCents>0&&nb>=totalCents*0.85&&nb<=totalCents*1.15&&m.length>b.length*2) return b;
-  if(totalCents>0&&nm>totalCents*1.25&&nb>=totalCents*0.6) return b;
+  // with no total, materially fuller with more priced value). Live 4a8c30b:
+  // United collapsed to 3 garbage rows whose net matched the total, Sam
+  // stayed 14 vs a fuller 18, 7-Eleven 2 -- balloon guards must never
+  // protect a tiny collapsed best set, and a materially fuller
+  // non-balloon merged set wins even when its net is not the closest.).
+  if(b.length>=8&&totalCents>0&&nb>=totalCents*0.85&&nb<=totalCents*1.15&&m.length>b.length*2) return b;
+  if(b.length>=8&&totalCents>0&&nm>totalCents*1.25&&nb>=totalCents*0.6) return b;
   if(totalCents>0){
     if(m.length>b.length&&nm>nb&&nm<=totalCents*1.25&&Math.abs(totalCents-nm)<Math.abs(totalCents-nb)) return m;
     if(nb<totalCents*0.5&&m.length>=b.length*1.5&&nm>nb) return m;
   } else if(m.length>=Math.max(8,b.length*1.5)&&nm>=nb) return m;
   if(b.length>=8&&m.length<b.length*0.6) return b;
+  if(m.length>=b.length+3&&m.length<=60&&(b.length<8||m.length<=b.length*2)&&(totalCents===0||nm<=totalCents*1.6)&&lineSetScore(m as any,totalCents)>=lineSetScore(b as any,totalCents)-160) return m;
   return lineSetScore(m as any,totalCents)>lineSetScore(b as any,totalCents)?m:b;
 }
