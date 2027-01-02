@@ -399,9 +399,9 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
           const currentScore = extracted ? lineSetScore(cleanInvoiceLines(extracted.lines), extracted.totalCents ?? undefined) : -Infinity;
           if (!extracted || shouldUseVisionCandidate(currentScore, extracted.lines?.length ?? 0, visionScore, visionLines.length, vision.text ?? '')) {
             extracted = mergeParsedHeader(extracted ?? {}, { ...visionParsed, lines: visionLines }) as typeof extracted; if(extracted) extracted.totalCents=resolveTotalCents(extracted.totalCents, extracted.expectedTotalCents, extracted);
-            reconText = vision.text; reader = 'vision'; rows = vision.rows;
+            reconText = [vision.text, vision.stripText].filter(Boolean).join('\n'); if(vision.stripText&&extracted){const sp=parseVisionInvoice(vision.stripText,[]); extracted.lines=supplementInvoiceLines(extracted.lines,sp.lines,{invoiceTotalCents:Math.max(extracted.totalCents??0,sp.totalCents??0)||undefined}); extracted.surchargeCents=extracted.surchargeCents??sp.surchargeCents; extracted.totalCents=resolveTotalCents(extracted.totalCents,extracted.expectedTotalCents,extracted);} reader = 'vision'; rows = vision.rows;
           } else if (extracted) {
-            extracted = mergeParsedHeader({ ...visionParsed }, { ...extracted }) as typeof extracted; reconText = vision.text || reconText;
+            extracted = mergeParsedHeader({ ...visionParsed }, { ...extracted }) as typeof extracted; const stripParsed = vision.stripText ? parseVisionInvoice(vision.stripText, []) : null; extracted.lines = supplementInvoiceLines(extracted.lines, [...visionLines, ...(stripParsed?.lines ?? [])], { invoiceTotalCents: Math.max(extracted.totalCents ?? 0, visionParsed.totalCents ?? 0, stripParsed?.totalCents ?? 0) || undefined }); if (!extracted.surchargeCents) extracted.surchargeCents = visionParsed.surchargeCents ?? stripParsed?.surchargeCents; extracted.totalCents = resolveTotalCents(extracted.totalCents, extracted.expectedTotalCents, extracted); reconText = [vision.text, vision.stripText].filter(Boolean).join('\n') || reconText;
           }
         }
       } catch (e) { console.warn('[invoice] Vision read failed, falling back to phone OCR:', e); }

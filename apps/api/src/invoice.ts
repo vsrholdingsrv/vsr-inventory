@@ -1562,6 +1562,6 @@ export function resolveTotalCents(totalCents?:number|null,expectedTotalCents?:nu
 export function selectFinalLines<T extends {name?:string;qty?:number;unitCostCents?:number;totalCents?:number;discountCents?:number}>(best:T[],merged:T[],totalCents=0):T[]{
   const b=cleanInvoiceLines(best as any) as T[]; const m=cleanInvoiceLines(merged as any) as T[];
   if(!m.length) return b; if(!b.length) return m;
-  if(m.length>Math.max(b.length*1.5,b.length+8)) return b;
+  if(m.length>Math.max(b.length*1.5,b.length+8)){const net=(xs:any[])=>xs.reduce((a,l)=>a+Math.max(0,(l.totalCents??l.qty*l.unitCostCents)-(l.discountCents??0)),0); if(!(totalCents>0&&net(b)<totalCents*0.5&&net(m)>=totalCents*0.5&&net(m)<=totalCents*1.35)) return b;}
   return lineSetScore(m as any,totalCents)>lineSetScore(b as any,totalCents)?m:b;
 }
