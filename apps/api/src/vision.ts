@@ -185,7 +185,7 @@ function rowsSimilar(a: string, b: string): boolean {
   if (na === nb) return true;
   const ta = na.split(' '); const tb = new Set(nb.split(' '));
   const nums = (t: string[]) => t.filter((x) => /\d/.test(x)).sort().join(',');
-  if (nums(ta) !== nums([...tb])) return false;
+  const nna=nums(ta).split(',').filter(Boolean), nnb=nums([...tb]).split(',').filter(Boolean); const shared=nna.filter((x)=>nnb.includes(x)); const strong=shared.some((x)=>x.replace(/[^0-9]/g,'').length>=6||/\d+\.\d{2}/.test(x)); if (nums(ta)!==nums([...tb]) && !strong) return false;
   return ta.filter((x) => tb.has(x)).length / Math.max(ta.length, tb.size) >= 0.75;
 }
 export function mergeStripRows(strips: string[][]): string[] {
@@ -201,7 +201,7 @@ export function mergeStripRows(strips: string[][]): string[] {
       for (let i = 0; i < k; i++) if (rowsSimilar(merged[merged.length - k + i], rows[i])) matches++;
       if (matches === k || (k >= 3 && matches >= k - 1)) { overlap = k; break; }
     }
-    if (overlap > 0) merged.push(...rows.slice(overlap)); else { const tail = merged.slice(-Math.max(rows.length, 20)); merged.push(...rows.filter((r) => !tail.some((t) => rowsSimilar(t, r)))); }
+    if (overlap > 0) { const q=(r:string)=>(/\$?\d+\.\d{2}/.test(r)?4:0)+(r.match(/[A-Za-z]{3,}/g)?.length??0)-((r.match(/[^A-Za-z0-9 $.,%\/-]/g)?.length??0)*2); for(let i=0;i<overlap;i++){const idx=merged.length-overlap+i; if(q(rows[i])>q(merged[idx])) merged[idx]=rows[i];} merged.push(...rows.slice(overlap)); } else { const tail = merged.slice(-Math.max(rows.length, 20)); merged.push(...rows.filter((r) => !tail.some((t) => rowsSimilar(t, r)))); }
   }
   return merged;
 }
@@ -214,5 +214,5 @@ export async function readInvoiceWithVisionTiled(imageBase64: string, stripBase6
   if (!full && !stripReads.length) throw reads[0].status === 'rejected' ? reads[0].reason : new Error('Google Vision could not read any text from this photo.');
   const stripRows = mergeStripRows(stripReads.map((r) => (r.rows.length ? r.rows : r.text.split(String.fromCharCode(10)))));
   const rows = stripRows.length >= (full?.rows.length ?? 0) ? stripRows : full!.rows;
-  return { text: full?.text ?? stripReads.map((r) => r.text).join('\n'), stripText: stripReads.map((r) => r.text).join('\n'), rows, imageHeight: full?.imageHeight ?? 0, debug: { stripCounts: stripReads.map((r) => r.rows.length), mergedRows: stripRows.length, fullRows: full?.rows.length ?? 0, usedRows: rows.length } };
+  return { text: full?.text ?? stripReads.map((r) => r.text).join('\n'), stripText: stripRows.join('\n'), rows, imageHeight: full?.imageHeight ?? 0, debug: { stripCounts: stripReads.map((r) => r.rows.length), mergedRows: stripRows.length, fullRows: full?.rows.length ?? 0, usedRows: rows.length } };
 }

@@ -734,7 +734,7 @@ export function lineSetScore(lines: InvoiceLineInput[], totalCents?: number): nu
   return s;
 }
 export function chooseBestLineSet(candidates: InvoiceLineInput[][], totalCents?: number): InvoiceLineInput[] {
-  const cleaned=candidates.map((c)=>cleanInvoiceLines(c)); const pref=cleaned[0]??[]; const cap=pref.length>=5?Math.max(pref.length*2,pref.length+15):Infinity; const pool=cleaned.filter((c,i)=>i===0||c.length<=cap); return pool.reduce((best,c)=>(lineSetScore(c,totalCents)>lineSetScore(best,totalCents)?c:best),pool[0]??[]);
+  const cleaned=candidates.map((c)=>cleanInvoiceLines(c)); const pref=cleaned[0]??[]; const cap=pref.length>=5?Math.max(pref.length*4,pref.length+60):Infinity; const pool=cleaned.filter((c,i)=>i===0||c.length<=cap); return pool.reduce((best,c)=>(lineSetScore(c,totalCents)>lineSetScore(best,totalCents)?c:best),pool[0]??[]);
 }
 export function parseVisionInvoice(text: string, rows: string[]): ExtractedInvoice { text=normalizeMoneyText(text); rows=(rows||[]).map((r)=>normalizeMoneyText(r));
   const header = extractInvoiceHeader(text);
@@ -1478,7 +1478,7 @@ export function supplementInvoiceLines(primary:any[],extra:any[],opts?:any){
   if(total>0&&net>=total-(opts?.taxCents??0)+(opts?.totalSavingsCents??0)-2) return base;
   const amounts=new Set(base.map((l:any)=>String(l.name||l.description||"").toLowerCase().replace(/[^a-z0-9]+/g,"")+":"+lineAmt(l)));
   const filtered=(extra||[]).filter((l:any)=>!amounts.has(String(l.name||l.description||"").toLowerCase().replace(/[^a-z0-9]+/g,"")+":"+lineAmt(l))); const _tok=(x:any)=>new Set(String(x.name||x.description||"").toLowerCase().split(/[^a-z0-9]+/).filter((t:string)=>t.length>1&&!['item','items','product','pack','case','box','bag','can','bottle','each'].includes(t)&&!/^\d+(pk|oz|lb|ct|ml|l|g|kg)$/.test(t))); const filtered2=filtered.filter((l:any)=>!base.some((x:any)=>{const A=_tok(l),B=_tok(x);const inter=[...A].filter((t)=>B.has(t)).length;return inter/Math.max(1,Math.min(A.size,B.size))>=0.5;}));
-  const target=total?total-(opts?.taxCents??0)+(opts?.totalSavingsCents??0):0;let cur=net;const add:any[]=[];for(const l of filtered2){const a=lineAmt(l);if(a>0&&(!target||(cur<target-2&&a<=target-cur+2))){add.push(l);cur+=a;}}return cleanInvoiceLines(supplementInvoiceLinesInner(base,add,opts),opts);
+  const target=total?total-(opts?.taxCents??0)+(opts?.totalSavingsCents??0):0;let cur=net;const add:any[]=[];for(const l of filtered){const a=lineAmt(l);if(!(a>0)||!target)continue;const idx=base.findIndex((x:any)=>{const A=_tok(l),B=_tok(x);const inter=[...A].filter((t:string)=>B.has(t)).length;return inter/Math.max(1,Math.min(A.size,B.size))>=0.5});if(idx<0)continue;const old=lineNet(base[idx]);const nxt=cur-old+(a-(Number(l.discountCents)||0));if(a>old&&nxt<=target+2&&Math.abs(target-nxt)<Math.abs(target-cur)){base[idx]={...base[idx],qty:l.qty??base[idx].qty,unitCostCents:l.unitCostCents??base[idx].unitCostCents,lineTotalCents:a,totalCents:a,discountCents:l.discountCents??base[idx].discountCents};cur=nxt;}}for(const l of filtered2){const a=lineAmt(l);if(a>0&&(!target||(cur<target-2&&a<=target-cur+2))){add.push(l);cur+=a;}}return cleanInvoiceLines(supplementInvoiceLinesInner(base,add,opts),opts);
 }
 export function plausibleInvoiceNumber(value:any,...money:any[]){
   const v=plausibleInvoiceNumberInner(value); if(!v) return v;
