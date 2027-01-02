@@ -736,7 +736,7 @@ export function parseVisionInvoice(text: string, rows: string[]): ExtractedInvoi
   const rawLines = text.split('\n').map((x) => x.trim()).filter(Boolean);
   const isException = /exception|net received/i.test(text) || (/delivered/i.test(text) && /returned/i.test(text));
   const exceptionLines = isException ? [...rows, ...rawLines].map((r) => { const l = parseExceptionRow(r); return l && l.qty >= 0 && !/^(final|exception|upc|description|grand total|subtotal|total|balance|amount due)/i.test(l.name) ? l : null; }).filter((l): l is InvoiceLineInput => Boolean(l)) : [];
-  const rawBest = chooseBestLineSet([parseOcrRows(rows), parseOcrRows(rawLines), exceptionLines], header.totalCents); const excNames = new Set(exceptionLines.map((l:any)=>l.name.toLowerCase().replace(/[^a-z0-9]/g,''))); const bestLines = isException && exceptionLines.length ? rawBest.filter((l:any)=>excNames.has(l.name.toLowerCase().replace(/[^a-z0-9]/g,''))) : rawBest; const lines = isException ? dedupeVisionLines([...exceptionLines, ...bestLines]) : bestLines;
+  const rawBest = chooseBestLineSet([parseOcrRows(rows), parseOcrRows(rawLines), simpleReceiptLines(text), exceptionLines], header.totalCents); const excNames = new Set(exceptionLines.map((l:any)=>l.name.toLowerCase().replace(/[^a-z0-9]/g,''))); const bestLines = isException && exceptionLines.length ? rawBest.filter((l:any)=>excNames.has(l.name.toLowerCase().replace(/[^a-z0-9]/g,''))) : rawBest; const lines = isException ? dedupeVisionLines([...exceptionLines, ...bestLines]) : bestLines;
   return { ...header, lines: cleanInvoiceLines(lines, { invoiceTotalCents: header.totalCents }) };
 }
 
