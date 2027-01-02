@@ -1253,7 +1253,7 @@ function supplementInvoiceLinesInner<T extends CleanableLine>(primary: T[], extr
 export function shouldUseVisionCandidate(currentScore: number, currentLines: number, visionScore: number, visionLines: number, visionText: string): boolean {
   if (visionScore >= currentScore) return visionLines > 0;
   const sevenEleven = /7[\s-]?eleven/i.test(visionText);
-  return sevenEleven && visionLines >= Math.max(5, Math.ceil(currentLines * 0.6)) && visionScore >= currentScore * 0.75;
+  return sevenEleven && visionLines >= Math.max(5, Math.ceil(currentLines * 0.85)) && visionScore >= currentScore * 0.9;
 }
 export function mergeParsedHeader<T extends Record<string, any>>(prev: T, next: Record<string, any>): T {
   const out: Record<string, any> = { ...prev };
@@ -1475,7 +1475,7 @@ export function supplementInvoiceLines(primary:any[],extra:any[],opts?:any){
   const total=Number(opts?.invoiceTotalCents)||0;
   const net=base.reduce((a:number,l:any)=>a+lineNet(l),0);
   
-  if(total>0&&net>=total-(opts?.taxCents??0)+(opts?.totalSavingsCents??0)-2) return base;
+  const extraClean=cleanInvoiceLines(extra||[],opts); const extraPriced=extraClean.filter((l:any)=>lineAmt(l)>0).length; const extraNet=extraClean.reduce((a:number,l:any)=>a+lineNet(l),0); if(extraClean.length>=base.length+3&&extraPriced>=priced+3&&(total===0||net>=total*0.85)&&(total===0||(extraNet>=total*0.45&&extraNet<=total*1.2))) return extraClean; if(total>0&&net>=total-(opts?.taxCents??0)+(opts?.totalSavingsCents??0)-2) return base;
   const amounts=new Set(base.map((l:any)=>String(l.name||l.description||"").toLowerCase().replace(/[^a-z0-9]+/g,"")+":"+lineAmt(l)));
   const filtered=(extra||[]).filter((l:any)=>!amounts.has(String(l.name||l.description||"").toLowerCase().replace(/[^a-z0-9]+/g,"")+":"+lineAmt(l))); const _tok=(x:any)=>new Set(String(x.name||x.description||"").toLowerCase().split(/[^a-z0-9]+/).filter((t:string)=>t.length>1&&!['item','items','product','pack','case','box','bag','can','bottle','each'].includes(t)&&!/^\d+(pk|oz|lb|ct|ml|l|g|kg)$/.test(t))); const filtered2=filtered.filter((l:any)=>!base.some((x:any)=>{const A=_tok(l),B=_tok(x);const inter=[...A].filter((t)=>B.has(t)).length;return inter/Math.max(1,Math.min(A.size,B.size))>=0.5;}));
   const target=total?total-(opts?.taxCents??0)+(opts?.totalSavingsCents??0):0;let cur=net;const add:any[]=[];for(const l of filtered){const a=lineAmt(l);if(!(a>0)||!target)continue;const idx=base.findIndex((x:any)=>{const A=_tok(l),B=_tok(x);const inter=[...A].filter((t:string)=>B.has(t)).length;return inter/Math.max(1,Math.min(A.size,B.size))>=0.5});if(idx<0)continue;const old=lineNet(base[idx]);const nxt=cur-old+(a-(Number(l.discountCents)||0));if(a>old&&nxt<=target+2&&Math.abs(target-nxt)<Math.abs(target-cur)){base[idx]={...base[idx],qty:l.qty??base[idx].qty,unitCostCents:l.unitCostCents??base[idx].unitCostCents,lineTotalCents:a,totalCents:a,discountCents:l.discountCents??base[idx].discountCents};cur=nxt;}}for(const l of filtered2){const a=lineAmt(l);if(a>0&&(!target||(cur<target-2&&a<=target-cur+2))){add.push(l);cur+=a;}}return cleanInvoiceLines(supplementInvoiceLinesInner(base,add,opts),opts);
@@ -1573,7 +1573,7 @@ export function selectFinalLines<T extends {name?:string;qty?:number;unitCostCen
   // stayed 14 vs a fuller 18, 7-Eleven 2 -- balloon guards must never
   // protect a tiny collapsed best set, and a materially fuller
   // non-balloon merged set wins even when its net is not the closest.).
-  if(b.length>=8&&totalCents>0&&nb>=totalCents*0.85&&nb<=totalCents*1.15&&m.length>b.length*2) return b;
+  const priced=(xs:any[])=>xs.filter(l=>Math.max(0,(l.totalCents??l.qty*l.unitCostCents)-(l.discountCents??0))>0).length; const pb=priced(b as any),pm=priced(m as any); if(m.length>=b.length+3&&m.length<=80&&pm>=pb+3&&(totalCents===0||(nm>=totalCents*0.45&&nm<=totalCents*1.35))&&lineSetScore(m as any,totalCents)>=lineSetScore(b as any,totalCents)-320) return m; if(b.length<=3&&m.length>=8&&pm>=6&&(totalCents===0||(nm>=totalCents*0.35&&nm<=totalCents*1.8))) return m; if(b.length>=8&&totalCents>0&&nb>=totalCents*0.85&&nb<=totalCents*1.15&&m.length>b.length*2) return b;
   if(b.length>=8&&totalCents>0&&nm>totalCents*1.25&&nb>=totalCents*0.6) return b;
   if(totalCents>0){
     if(m.length>b.length&&nm>nb&&nm<=totalCents*1.25&&Math.abs(totalCents-nm)<Math.abs(totalCents-nb)) return m;

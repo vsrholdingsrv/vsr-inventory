@@ -166,7 +166,7 @@ export async function readInvoiceWithOpenAi(
     body: JSON.stringify({
       model: 'gpt-4o',
       temperature: 0,
-      max_tokens: 2000,
+      max_tokens: 4000,
       response_format: { type: 'json_object' },
       messages: [
         { role: 'system', content: SYSTEM_PROMPT },

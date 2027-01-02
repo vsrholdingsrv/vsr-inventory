@@ -21,3 +21,10 @@ describe('live 4a8c30b final selection',()=>{it('7-Eleven fuller 5 beats collaps
 describe("phone candidate use",()=>{
 it("United live phone 13 beats 3 garbage vision",()=>{const garbage=[{name:"Garbage Alpha",qty:1,unitCostCents:100,totalCents:100},{name:"Garbage Beta",qty:1,unitCostCents:100,totalCents:100},{name:"Garbage Gamma",qty:1,unitCostCents:100,totalCents:100}];const phone=["Coca Cola 20oz", "Pepsi 20oz", "Snickers Bar", "Doritos Nacho", "Lays Classic", "Red Bull 8oz", "Monster Energy", "Gatorade Blue", "Water Dasani", "Coffee Cup", "Donut Glazed", "Muffin Blueberry", "Sandwich Turkey"].map((name,i)=>({name,qty:1,unitCostCents:1000+i*137,totalCents:1000+i*137}));expect(selectFinalLines(garbage as any,phone as any,359414).length).toBe(13);});
 });
+import { supplementInvoiceLines, shouldUseVisionCandidate } from '../src/invoice';
+describe('fuller set wins over reconciled garbled set',()=>{
+ const mk=(n:number,total:number,prefix:string)=>Array.from({length:n},(_,i)=>({name:`${prefix} ${['Cola','Chips','Candy','Water','Coffee','Cookies','Gum','Nuts','Juice','Milk','Bread','Eggs','Cheese','Yogurt','Soap','Towels','Cups','Plates'][i%18]} Pack`,qty:1,unitCostCents:Math.round(total/n)+i*137,totalCents:Math.round(total/n)+i*137}));
+ it('Sam: 11 garbled reconciling to 1148.99 does not block 18 clean lines',()=>{const base=mk(11,114899,'Garbled');const extra=mk(18,115779,'Clean');const out=supplementInvoiceLines(base as any,extra as any,{invoiceTotalCents:114899,totalSavingsCents:880});expect(out.length).toBeGreaterThanOrEqual(18)});
+ it('7-Eleven: 2 lines reconciling do not block fuller set',()=>{const base=mk(2,50000,'Collapsed');const extra=mk(12,50000,'Clean');expect(supplementInvoiceLines(base as any,extra as any,{invoiceTotalCents:50000}).length).toBeGreaterThanOrEqual(12)});
+ it('Vision 11 does not replace current 18',()=>{expect(shouldUseVisionCandidate(mk(11,114899,'Vision') as any,18,500,500,'SAM CLUB TOTAL 1148.99')).toBe(false)});
+});

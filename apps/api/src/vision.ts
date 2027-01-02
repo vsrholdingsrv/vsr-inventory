@@ -219,7 +219,7 @@ export function mergeStripRows(strips: string[][]): string[] {
   return out;
 }
 export async function readInvoiceWithVisionTiled(imageBase64: string, stripBase64: string[] | undefined, apiKey: string, fetchFn: typeof fetch = fetch): Promise<{ text: string; rows: string[]; imageHeight: number; stripText?: string; debug?: any }> {
-  const strips = (stripBase64 ?? []).filter((s) => s && s.trim()).slice(0, 6);
+  const strips = (stripBase64 ?? []).filter((s) => s && s.trim()).slice(0, 8);
   if (!strips.length) return readInvoiceWithVision(imageBase64, apiKey, fetchFn);
   const reads = await Promise.allSettled([imageBase64, ...strips].map((img) => readInvoiceWithVision(img, apiKey, fetchFn)));
   const full = reads[0].status === 'fulfilled' ? reads[0].value : null;
