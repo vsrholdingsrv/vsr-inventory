@@ -392,7 +392,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
     if (body.imageBase64 && visionKey) {
       try {
         const vision = await readInvoiceWithVisionTiled(body.imageBase64, body.imageStripsBase64, visionKey);
-        visionText=vision.text??''; const visionParsed = parseVisionInvoice(vision.text, vision.rows); cand.vision=visionParsed.lines.length;
+        visionText=vision.text??''; const visionParsed = parseVisionInvoice([vision.text, (vision as any).stripText].filter(Boolean).join('\n'), vision.rows); cand.vision=visionParsed.lines.length; (cand as any).strips=(vision as any).debug ?? null; (cand as any).visionTotal=visionParsed.totalCents ?? null; (cand as any).visionSum=visionParsed.lines.reduce((x:number,l:any)=>x+Math.round((l.qty||1)*(l.unitCostCents||0)),0);
         const visionLines = visionParsed.lines;
         if (visionLines.length > 0) {
           const visionScore = lineSetScore(cleanInvoiceLines(visionLines), visionParsed.totalCents ?? undefined);

@@ -254,3 +254,5 @@ describe('tiled Vision OCR', () => {
     expect(out.rows).toEqual(['HDR LINE', '1 111 AAA COLA $10.00', '2 222 BBB COLA $20.00', '3 333 CCC COLA $30.00', 'TOTAL $60.00']);
   });
 });
+
+describe("strip merge repeated rows", () => { it("does not swallow a whole strip", () => { const r=(n:number)=>"BASIC BX ITEM"+n+" 1"+n+".00"; const a=[1,2,3,4,5,6].map(r); const b=[4,5,6,7,8,9].map(r); expect(mergeStripRows([a,b])).toHaveLength(9); }); });

@@ -195,17 +195,17 @@ export function mergeStripRows(strips: string[][]): string[] {
     if (!rows.length) continue;
     if (!merged.length) { merged.push(...rows); continue; }
     let overlap = 0;
-    const maxK = Math.min(merged.length, rows.length, 60);
+    const maxK = Math.min(merged.length, Math.max(1, Math.ceil(rows.length * 0.65)), 60);
     for (let k = maxK; k >= 1; k--) {
       let matches = 0;
       for (let i = 0; i < k; i++) if (rowsSimilar(merged[merged.length - k + i], rows[i])) matches++;
       if (matches === k || (k >= 3 && matches >= k - 1)) { overlap = k; break; }
     }
-    merged.push(...rows.slice(overlap));
+    if (overlap > 0) merged.push(...rows.slice(overlap)); else { const tail = merged.slice(-Math.max(rows.length, 20)); merged.push(...rows.filter((r) => !tail.some((t) => rowsSimilar(t, r)))); }
   }
   return merged;
 }
-export async function readInvoiceWithVisionTiled(imageBase64: string, stripBase64: string[] | undefined, apiKey: string, fetchFn: typeof fetch = fetch): Promise<{ text: string; rows: string[]; imageHeight: number }> {
+export async function readInvoiceWithVisionTiled(imageBase64: string, stripBase64: string[] | undefined, apiKey: string, fetchFn: typeof fetch = fetch): Promise<{ text: string; rows: string[]; imageHeight: number; stripText?: string; debug?: any }> {
   const strips = (stripBase64 ?? []).filter((s) => s && s.trim()).slice(0, 6);
   if (!strips.length) return readInvoiceWithVision(imageBase64, apiKey, fetchFn);
   const reads = await Promise.allSettled([imageBase64, ...strips].map((img) => readInvoiceWithVision(img, apiKey, fetchFn)));
@@ -214,5 +214,5 @@ export async function readInvoiceWithVisionTiled(imageBase64: string, stripBase6
   if (!full && !stripReads.length) throw reads[0].status === 'rejected' ? reads[0].reason : new Error('Google Vision could not read any text from this photo.');
   const stripRows = mergeStripRows(stripReads.map((r) => (r.rows.length ? r.rows : r.text.split(String.fromCharCode(10)))));
   const rows = stripRows.length >= (full?.rows.length ?? 0) ? stripRows : full!.rows;
-  return { text: full?.text ?? stripReads.map((r) => r.text).join('\n'), rows, imageHeight: full?.imageHeight ?? 0 };
+  return { text: full?.text ?? stripReads.map((r) => r.text).join('\n'), stripText: stripReads.map((r) => r.text).join('\n'), rows, imageHeight: full?.imageHeight ?? 0, debug: { stripCounts: stripReads.map((r) => r.rows.length), mergedRows: stripRows.length, fullRows: full?.rows.length ?? 0, usedRows: rows.length } };
 }
