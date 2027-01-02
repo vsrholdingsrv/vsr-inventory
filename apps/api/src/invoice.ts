@@ -144,7 +144,7 @@ function parseOcrRowsOriginal(rows: string[]): InvoiceLineInput[] {
     // least 2 money values, qty 1–999, and a unit cost between $0.05 and
     // $200. Rows failing these are dropped — a wrong draft line is worse
     // than no draft line, and the draft is review-only either way.
-    const moneys = [...line.matchAll(/(\d{1,3}(?:,\d{3})*\.\d{2})(?![A-Za-z])/g)].map((m) =>
+    const moneys = [...line.matchAll(/((?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2})(?![A-Za-z])/g)].map((m) =>
       Number(m[1].replace(/,/g, '')),
     );
     // OCR also mangles money into dollar-prefixed integers ("$58.71" →
@@ -159,7 +159,7 @@ function parseOcrRowsOriginal(rows: string[]): InvoiceLineInput[] {
     // Head = everything before the first money value. A decimal size
     // ("8.40Z") is not money — the (?![A-Za-z]) guard above is what keeps
     // the head from being cut off at the size (v0.1.14).
-    const firstMoneyIdx = line.search(/\d{1,3}(?:,\d{3})*\.\d{2}(?![A-Za-z])/);
+    const firstMoneyIdx = line.search(/(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}(?![A-Za-z])/);
     const head = line.slice(0, firstMoneyIdx).trim();
     // Quantities live right after the item code: "RB1718 2 48 …" → cases 2,
     // units 48. Reading ints from the whole head misfires on TSV rows,
@@ -234,6 +234,17 @@ function parseOcrRowsOriginal(rows: string[]): InvoiceLineInput[] {
 }
 
 const MONEY_RE = /-?\$?\d{1,3}(?:,\d{3})+\.\d{2}|-?\$?\d+\.\d{2}/g;
+
+// Vision/AI candidates can carry a comma-truncated amountCents (e.g. label
+// "TOTAL 1157.79" with amountCents 779). Reparse full money in the label and
+// restore the untruncated value when it ends with the stored one.
+export function normalizeCandidateTotals<T extends {label:string;amountCents:number}>(candidates:T[]):T[]{
+  return candidates.map(c=>{
+    const amounts=[...String(c.label||'').matchAll(/-?\$?\d[\d,]*\.\d{2}/g)].map(m=>moneyToCents(m[0]));
+    const full=amounts.filter(a=>a>c.amountCents && String(a).endsWith(String(c.amountCents))).sort((a,b)=>b-a)[0];
+    return full?{...c,amountCents:full}:c;
+  });
+}
 const BARCODE_RE = /\b(\d{12,14})\b/;
 const SKIP_LINE_RE =
   /^(sub\s*-?\s*total|grand\s+total|total(\s+due)?|balance(\s+due)?|amount\s+due|sales\s+tax|tax|surcharge|fuel\s+(charge|surcharge)|service\s+charge|delivery\s+(fee|charge)|change|cash|visa|master\s?card|amex|debit|credit|tender|payment|#?\s*items?\s+sold|items?\s+sold|thank\s+you|store\s*#|register|operator|cashier|page\s+\d|description\b|item\b.*\b(qty|quantity|cost|price|total)\b|upc\b.*\b(expected|received)\b|final\s+exception|exception\s+report)/i;
@@ -593,7 +604,7 @@ export function extractInvoiceHeader(text: string): InvoiceHeader {
     invoiceNumber: extractInvoiceNumber(raw) ?? '',
     invoiceDate: extractDate(raw),
     subtotalCents, taxCents, surchargeCents, savingsCents, totalCents,
-    expectedTotalCents: totalCents, grandTotalCents, candidateTotals,
+    expectedTotalCents: totalCents, grandTotalCents, candidateTotals: normalizeCandidateTotals(candidateTotals),
   };
 }
 
@@ -1361,13 +1372,13 @@ function parseExceptionRow(rawLine: string): InvoiceLineInput | null {
   const barcode = upcMatch
     ? upcMatch[0].replace(/[Oo]/g, '0').replace(/[Il]/g, '1')
     : null;
-  const money = [...line.matchAll(/-?\$?\d{1,3}(?:,\d{3})*\.\d{2}\b/g)]
+  const money = [...line.matchAll(/-?\$?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}\b/g)]
     .map((m) => Math.round(parseFloat(m[0].replace(/[$,]/g, '')) * 100));
   const netMatch = line.match(/\bnet\s*[:#]?\s*(-?\d{1,4})\b/i);
   let rest = line;
   if (upcMatch) rest = rest.replace(upcMatch[0], ' ');
   rest = rest
-    .replace(/-?\$?\d{1,3}(?:,\d{3})*\.\d{2}\b/g, ' ')
+    .replace(/-?\$?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}\b/g, ' ')
     .replace(/\bnet\s*[:#]?\s*-?\d{1,4}\b/i, ' ')
     .replace(/\b\d{1,2}[-/]\d{1,2}[-/](?:\d{2}|\d{4})\b/g, ' ');
   const ints = [...rest.matchAll(/(?:^|\s)(-?\d{1,4})(?=\s|$)/g)].map((m) => parseInt(m[1], 10));
@@ -1397,7 +1408,7 @@ const HEADER_JUNK_RE=/(grand total|subtotal|total cases|total due|balance due|^c
 const SAVINGS_JUNK_RE=/\b(inst\.?\s*sv|instant savings?|savings?|discount|promo(tion)?|coupon|rebate|member price)\b/i;
 const lineAmt=(l:any)=>Math.abs(Number(l?.lineTotalCents)||Number(l?.totalCents)||((Number(l?.qty)||1)*(Number(l?.unitCostCents)||0))||0);
 const lineNet=(l:any)=>((Number(l?.qty)||1)*(Number(l?.unitCostCents)||0)||Number(l?.lineTotalCents)||0)-(Number(l?.discountCents)||0);
-function moneyInName(name:string){const m=[...String(name).matchAll(/-?\$?\s*(\d{1,3}(?:,\d{3})*\.\d{2})/g)];return m.length?Math.round(parseFloat(m[m.length-1][1].replace(/,/g,''))*100):0;}
+function moneyInName(name:string){const m=[...String(name).matchAll(/-?\$?\s*((?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2})/g)];return m.length?Math.round(parseFloat(m[m.length-1][1].replace(/,/g,''))*100):0;}
 export function cleanInvoiceLines(lines:any[],opts?:any){if(opts?.invoiceTotalCents>0){const _ps=(lines||[]).filter((l:any)=>!isGarbageInvoiceLine(l)).reduce((a:number,l:any)=>a+Math.max(0,lineAmt(l)-Number(l.discountCents||0)),0);if(_ps>Number(opts.invoiceTotalCents)*2)opts={...opts,invoiceTotalCents:0};} lines=lines.filter((l:any)=>{const q=Number(l.qty); return !(q>=2015&&q<=2035);}); lines=lines.filter((l:any)=>!isGarbageInvoiceLine(l));
   const total=Number(opts?.invoiceTotalCents)||0;
   lines=(lines||[]).filter((l:any)=>!(total>0&&lineAmt(l)===total&&((String(l?.name||'').replace(/[^A-Za-z]/g,'').length<=6)||/emit|total/i.test(l?.name||'')))); const pricedSum=(lines||[]).filter((l:any)=>!SAVINGS_JUNK_RE.test(l?.name||'')).reduce((a:number,l:any)=>a+lineNet(l),0);
@@ -1475,8 +1486,8 @@ function simpleReceiptLines(text:string){
     const line=raw.trim().replace(/\s+/g," "); if(!line) continue;
     if(junk.test(line) && !/\b(total|subtotal|tax|balance|amount due)\b/i.test(line)) continue;
     const norm=line.replace(/(\d),(\d{2})(?=\s*[TF]?$)/,"$1.$2");
-    const m=norm.match(/^(.*?)\s+(-?\$?\d{1,3}(?:,\d{3})*\.\d{2})\s*[TFNA]?$/);
-    const priceOnly=norm.match(/^(-?\$?\d{1,3}(?:,\d{3})*\.\d{2})\s*[TFNA]?$/);
+    const m=norm.match(/^(.*?)\s+(-?\$?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2})\s*[TFNA]?$/);
+    const priceOnly=norm.match(/^(-?\$?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2})\s*[TFNA]?$/);
     let name="",amt=0;
     if(m && /[A-Za-z]{2}/.test(m[1])){name=m[1].trim();amt=Math.round(parseFloat(m[2].replace(/[$,]/g,""))*100);}
     else if(priceOnly && pending){name=pending;amt=Math.round(parseFloat(priceOnly[1].replace(/[$,]/g,""))*100);}
