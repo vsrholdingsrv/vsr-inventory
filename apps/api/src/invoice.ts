@@ -238,11 +238,15 @@ const MONEY_RE = /-?\$?\d{1,3}(?:,\d{3})+\.\d{2}|-?\$?\d+\.\d{2}/g;
 // "TOTAL 1157.79" with amountCents 779). Reparse full money in the label and
 // restore the untruncated value when it ends with the stored one.
 export function normalizeCandidateTotals<T extends {label:string;amountCents:number}>(candidates:T[]):T[]{
-  const _seen=new Set<string>();return candidates.map(c=>{
-    const amounts=[...String(c.label||'').matchAll(/-?\$?\d[\d,]*\.\d{2}/g)].map(m=>moneyToCents(m[0]));
-    const full=amounts.filter(a=>a>c.amountCents && String(a).endsWith(String(c.amountCents))).sort((a,b)=>b-a)[0];
-    return full?{...c,amountCents:full}:c;
-  }).filter((c:any)=>{const key=String((c as any).kind||'')+'|'+c.amountCents+'|'+String(c.label||'').trim().toLowerCase();if(_seen.has(key))return false;_seen.add(key);return true;});
+ const _seen=new Set<string>();return candidates.map((c:any)=>{
+  const printed=[c.label,c.name,c.text,c.raw,c.amount,c.value].filter((v:any)=>v!=null).map(String).join(' ');
+  const amounts=[...printed.matchAll(/-?\$?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}/g)].map(m=>moneyToCents(m[0]));
+  const stored=Math.round(Number(c.amountCents)||0);
+  const full=amounts.filter(a=>a>stored && String(a).endsWith(String(stored))).sort((a,b)=>a-b)[0];
+  const only=amounts.length===1?amounts[0]:0;
+  const amountCents=full||(stored===0?only:stored);
+  return {...c,amountCents};
+ }).filter((c:any)=>{const key=String(c.kind||'')+'|'+c.amountCents+'|'+String(c.label||'').trim().toLowerCase();if(_seen.has(key))return false;_seen.add(key);return true;});
 }
 const BARCODE_RE = /\b(\d{12,14})\b/;
 const SKIP_LINE_RE =
@@ -404,7 +408,7 @@ function mergeWrappedLines(lines: string[]): string[] {
 // lines above the items (zip from the end); excess numerics are totals
 // below them (zip from the start).
 const HEADERISH_RE = /(custom distribution|united|exception report|invoice|receipt|store\s*#|register|cashier|operator|thank|sub\s*-?\s*total|grand total|total due|sales tax|amount due|balance|items sold|description|expected|received|variance|customer|vendor|supplier|route|salesman|terms|page \d|street|avenue|boulevard|suite|\d{5}(-\d{4})?|\(\d{3}\)|\d{3}[-.]\d{3}[-.]\d{4})/i;
-function isDescOnly(l: string): boolean { return /[A-Za-z]{3}/.test(l) && !/\d+\.\d{2}(?![A-Za-z])/.test(l) && !HEADERISH_RE.test(l) && !SKIP_LINE_RE.test(l) && !SUMMARY_NAME_RE.test(l); }
+function isDescOnly(l: string): boolean { return /[A-Za-z]{3}/.test(l) && !/(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}(?![A-Za-z])/.test(l) && !HEADERISH_RE.test(l) && !SKIP_LINE_RE.test(l) && !SUMMARY_NAME_RE.test(l); }
 function isNumericOnly(l: string): boolean { const t = l.replace(/(cs|ea|pk|bx)/gi, ' ').replace(/[$,]/g, ' ').trim(); return /\d/.test(t) && /^[-\d\s.xX@]+$/.test(t); }
 function isUpcOnly(l: string): boolean { return /^\d{10,14}$/.test(l.trim()); }
 export function reassembleColumnBlocks(rows: string[]): string[] {
@@ -532,7 +536,7 @@ export interface InvoiceHeader {
 export function extractInvoiceHeader(text: string): InvoiceHeader {
   const raw = normalizeRotatedOcrText(text ?? '');
   const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  const labelSplit = /(?<!\b(?:grand|invoice|order|net))\s+(?=(?:total\s+(?:savings|svgs?)|instant\s+savings|you\s+saved|sub\s*-?\s*total|grand\s+total|balance\s+due|amount\s+due|total\s+due|savings|total|tax|visa|mastercard|amex|discover|tender|payment)\b[^0-9$]*-?\$?\d)/gi;
+  const labelSplit = /(?<!\b(?:grand|invoice|order|net))\s+(?=(?:total\s+(?:savings|svgs?)|instant\s+savings|you\s+saved|sub\s*-?\s*total|grand\s+total|balance\s+due|amount\s+due|total\s+due|fuel\s+surcharge|surcharge|delivery|freight|savings|total|tax|visa|mastercard|amex|discover|tender|payment)\b[^0-9$]*-?\$?\d)/gi;
   lines.splice(0, lines.length, ...lines.flatMap((l) => l.split(labelSplit).map((x) => x.trim()).filter(Boolean)));
   let subtotalCents: number | undefined;
   let taxCents: number | undefined;
@@ -541,7 +545,7 @@ export function extractInvoiceHeader(text: string): InvoiceHeader {
   const paymentCandidates: number[] = [];
   let savingsSummaryCents: number | undefined;
   let instantSavingsCents = 0;
-  const headerLines: string[] = []; for (let li=0; li<lines.length; li++) { const cur=lines[li]; const nxt=lines[li+1]||''; const labelOnly=/\b(grand\s+total|invoice\s+total|order\s+total|net\s+total|total\s+due|balance\s+due|amount\s+due|total\s+amount|amount\s+payable|please\s+pay|pay\s+this\s+amount)\b[^0-9$]*$/i.test(cur.trim()) && !/[0-9]+\.[0-9]{2}/.test(cur); const nm=nxt.trim().match(/^-?\$?\s*[0-9][0-9,]*\.[0-9]{2}$/); headerLines.push(labelOnly&&nm ? cur.trim()+' '+nm[0] : cur); } for (const line of headerLines) {
+  const headerLines: string[] = []; for (let li=0; li<lines.length; li++) { const cur=lines[li]; const nxt=lines[li+1]||''; const labelOnly=/\b(grand\s+total|invoice\s+total|order\s+total|net\s+total|total\s+due|balance\s+due|amount\s+due|total\s+amount|amount\s+payable|please\s+pay|pay\s+this\s+amount|fuel\s+surcharge|surcharge)\b[^0-9$]*$/i.test(cur.trim()) && !/[0-9]+\.[0-9]{2}/.test(cur); const nm=nxt.trim().match(/^-?\$?\s*[0-9][0-9,]*\.[0-9]{2}$/); headerLines.push(labelOnly&&nm ? cur.trim()+' '+nm[0] : cur); } for (const line of headerLines) {
     const moneys = [...line.matchAll(MONEY_RE)].map((m) => moneyToCents(m[0]));
     if (!moneys.length) continue;
     const amount = moneys[moneys.length - 1];
@@ -549,8 +553,8 @@ export function extractInvoiceHeader(text: string): InvoiceHeader {
     else if (/\b(inst\.?\s*sv\w*|instant\s+savings?|savings?|discount|promo|coupon)\b/i.test(line)) instantSavingsCents += Math.abs(amount);
     else if (/\b(visacard|visa|mastercard|amex|discover|tender|payment)\b/i.test(line) && amount > 0) paymentCandidates.push(amount);
     else if (/sub\s*-?\s*total/i.test(line)) { subtotalCandidates.push(amount); candidateTotals.push({label:line.trim().slice(0,80),amountCents:amount,kind:'total'}); subtotalCents = amount; }
-    else if (/surcharge|fuel\s+(charge|surcharge)|service\s+charge/i.test(line)) surchargeCents = amount;
-    else if (/\b(sales\s+)?tax\b/i.test(line) && !/taxable/i.test(line)) taxCents = amount;
+    else if (/surcharge|fuel\s+(charge|surcharge)|service\s+charge/i.test(line)) surchargeCents = amount, candidateTotals.push({label:line.trim().slice(0,80),amountCents:amount,kind:'surcharge'});
+    else if (/\b(sales\s+)?tax\b/i.test(line) && !/taxable/i.test(line)) taxCents = amount, candidateTotals.push({label:line.trim().slice(0,80),amountCents:amount,kind:'tax'});
     else if (/(grand\s*total|invoice\s*total|order\s*total|net\s*total|total\s*due|balance\s*due|amount\s*due|total\b|total\b)/i.test(line)) { if(!/category|department|section|group/i.test(line)||/grand/i.test(line)){ const totalAmount = amount; totalCandidates.push(totalAmount); if (/(grand|invoice|order|net)\s*total|total\s*due|amount\s*due|balance\s*due/i.test(line)) grandCandidates.push(totalAmount); if (moneys.length >= 3 && moneys[moneys.length - 1] === totalAmount && Math.abs(moneys.slice(0, -1).reduce((a, b) => a + b, 0) - totalAmount) <= 2 && moneys[0] > 0) { grandCandidates.push(totalAmount); } candidateTotals.push({label:line.trim().slice(0,80),amountCents:totalAmount,kind:'grand'}); } }
   }
   let totalCents: number | undefined;
@@ -689,7 +693,7 @@ export function parseOcrRows(rows: string[]): InvoiceLineInput[] {
   if (/whole foods market/i.test(rows.join('\n'))) {
     const items = new Map<string, InvoiceLineInput>();
     for (const row of rows) {
-      const m = row.trim().match(/^[*x]\s+(.+?)\s+(?:NP\s+)?\$?(\d+\.\d{2})\s+F\b/i);
+      const m = row.trim().match(/^[*x]\s+(.+?)\s+(?:NP\s+)?\$?((?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2})\s+F\b/i);
       if (!m || !/[a-z]{3}/i.test(m[1])) continue;
       const key = m[1].toUpperCase() + ':' + m[2];
       const item = items.get(key);
@@ -772,10 +776,10 @@ function parseOcrTextInner(text: string): ExtractedInvoice {
       continue;
     }
     buf = buf ? `${buf} ${line}` : line;
-    if (/\b\d{12,14}\b/.test(line) && !/\d+\.\d{2}/.test(line)) flush();
+    if (/\b\d{12,14}\b/.test(line) && !/(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}/.test(line)) flush();
     // A decimal size ("8.40Z") is not money — without the guard the
     // description line flushes early and its money line parses alone.
-    if (/\d+\.\d{2}(?![A-Za-z])/.test(line)) flush();
+    if (/(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}(?![A-Za-z])/.test(line)) flush();
   }
   flush();
 
@@ -1544,7 +1548,7 @@ export function dedupeVisionLines<T extends {name?:string;qty?:number;unitCostCe
   return out;
 }
 // Live candidate repair: fallback re-parse and net overrides can reintroduce// comma-truncated values (TOTAL 1,157.79 -> 779, subtotal -> $96 line net),// ignore a raw GRAND TOTAL, and surface qty-0 / barcode-only lines.
-export function repairLiveCandidate(extracted: any, raw: any, rawTexts: string[] = []): any {  if (!extracted) return extracted;  const out: any = mergeInvoiceHeader({ ...extracted }, raw ?? {});  const all = normalizeCandidateTotals([...(raw?.candidateTotals ?? []), ...(out.candidateTotals ?? [])]);  out.candidateTotals = all.filter((c: any) => !all.some((x: any) => x.kind === c.kind && Number(x.amountCents) > Number(c.amountCents) && String(x.amountCents).endsWith(String(c.amountCents))));  const rawGrand = Number(raw?.grandTotalCents ?? 0) || 0;  const hdr = rawGrand || Number(raw?.totalCents ?? 0) || 0;  const sub = Number(raw?.subtotalCents ?? 0) || 0;  const tax = Number(raw?.taxCents ?? out.taxCents ?? 0) || 0;  const sav = Number(raw?.savingsCents ?? out.savingsCents ?? 0) || 0;  const coherent = hdr > 0 && (sub <= 0 || sub >= hdr * 0.5 || Math.abs(sub - sav + tax - hdr) <= Math.max(2500, hdr * 0.05));
-  if (coherent) {    const tot = Number(out.totalCents ?? 0) || 0;    const truncated = tot > 0 && hdr > tot * 1.5 && String(hdr).endsWith(String(tot));    if (!tot || truncated || tot < hdr * 0.5 || (rawGrand > 0 && tot < rawGrand * 0.98 && Math.abs(tot - rawGrand) > 100)) out.totalCents = hdr;    if (rawGrand > 0) out.grandTotalCents = rawGrand;    const osub = Number(out.subtotalCents ?? 0) || 0;    if (sub > 0 && (!osub || osub < sub * 0.5 || (sub > osub * 1.5 && String(sub).endsWith(String(osub))))) out.subtotalCents = sub;  }  const rawLines = rawTexts.flatMap((t) => String(t ?? '').split(/\r?\n/));  const nameFromRaw = (barcode: string): string => {    if (!barcode) return '';    const digits = barcode.replace(/\D/g, '');    for (let i = 0; i < rawLines.length; i++) {      const line = rawLines[i];      if (!digits || !line.replace(/\D/g, '').includes(digits)) continue;      const words = line.replace(barcode, ' ').replace(/\$?[\d,]+\.\d{2}/g, ' ').replace(/\b\d+\b/g, ' ').replace(/[^A-Za-z&'./ -]/g, ' ').replace(/\s+/g, ' ').trim();      if (/[A-Za-z]{3}/.test(words) && !/^(total|subtotal|tax|invoice|date)$/i.test(words)) return words;      const prev = (rawLines[i - 1] ?? '').trim();      if (/[A-Za-z]{3}/.test(prev) && !/(total|subtotal|tax|invoice|supplier|date|qty|price|amount)/i.test(prev)) return prev.replace(/\$?[\d,]+\.\d{2}/g, ' ').replace(/\s+/g, ' ').trim();    }    return '';  };
+export function repairLiveCandidate(extracted: any, raw: any, rawTexts: string[] = []): any {  if (!extracted) return extracted;  const out: any = mergeInvoiceHeader({ ...extracted }, raw ?? {});  const all = normalizeCandidateTotals([...(raw?.candidateTotals ?? []), ...(out.candidateTotals ?? [])]);  out.candidateTotals = all.filter((c: any) => !all.some((x: any) => x.kind === c.kind && Number(x.amountCents) > Number(c.amountCents) && String(x.amountCents).endsWith(String(c.amountCents)))); const cand=(k:string)=>Math.max(0,...out.candidateTotals.filter((c:any)=>c.kind===k||(k==='surcharge'&&/fuel|surcharge/i.test(String(c.label||'')))).map((c:any)=>Number(c.amountCents)||0)); const candGrand=cand('grand_total')||cand('grand')||cand('total'); if(candGrand&&(!out.totalCents||(candGrand>out.totalCents&&String(candGrand).endsWith(String(out.totalCents))))) out.totalCents=candGrand; if(cand('surcharge')) out.surchargeCents=cand('surcharge'); if(cand('tax')&&!out.taxCents) out.taxCents=cand('tax');  const rawGrand = Number(raw?.grandTotalCents ?? 0) || 0;  const hdrRaw = rawGrand || Number(raw?.totalCents ?? 0) || 0; const hdr = candGrand&&hdrRaw&&candGrand>hdrRaw&&String(candGrand).endsWith(String(hdrRaw))?candGrand:hdrRaw;  const sub = Number(raw?.subtotalCents ?? 0) || 0;  const tax = Number(raw?.taxCents ?? out.taxCents ?? 0) || 0;  const sav = Number(raw?.savingsCents ?? out.savingsCents ?? 0) || 0;  const coherent = hdr > 0 && (sub <= 0 || sub >= hdr * 0.5 || Math.abs(sub - sav + tax - hdr) <= Math.max(2500, hdr * 0.05));
+  if (coherent) {    const tot = Number(out.totalCents ?? 0) || 0;    const truncated = tot > 0 && hdr > tot * 1.5 && String(hdr).endsWith(String(tot));    if (!tot || truncated || tot < hdr * 0.5 || (rawGrand > 0 && tot < rawGrand * 0.98 && Math.abs(tot - rawGrand) > 100)) out.totalCents = hdr;    if (rawGrand > 0) out.grandTotalCents = Math.max(rawGrand, hdr===candGrand?hdr:0);    const osub = Number(out.subtotalCents ?? 0) || 0;    if (sub > 0 && (!osub || osub < sub * 0.5 || (sub > osub * 1.5 && String(sub).endsWith(String(osub))))) out.subtotalCents = sub;  }  const rawLines = rawTexts.flatMap((t) => String(t ?? '').split(/\r?\n/));  const nameFromRaw = (barcode: string): string => {    if (!barcode) return '';    const digits = barcode.replace(/\D/g, '');    for (let i = 0; i < rawLines.length; i++) {      const line = rawLines[i];      if (!digits || !line.replace(/\D/g, '').includes(digits)) continue;      const words = line.replace(barcode, ' ').replace(/\$?[\d,]+\.\d{2}/g, ' ').replace(/\b\d+\b/g, ' ').replace(/[^A-Za-z&'./ -]/g, ' ').replace(/\s+/g, ' ').trim();      if (/[A-Za-z]{3}/.test(words) && !/^(total|subtotal|tax|invoice|date)$/i.test(words)) return words;      const prev = (rawLines[i - 1] ?? '').trim();      if (/[A-Za-z]{3}/.test(prev) && !/(total|subtotal|tax|invoice|supplier|date|qty|price|amount)/i.test(prev)) return prev.replace(/\$?[\d,]+\.\d{2}/g, ' ').replace(/\s+/g, ' ').trim();    }    return '';  };
   if (Array.isArray(out.lines)) {    const named = new Map<string, string>();    for (const l of out.lines) { const b = String(l?.barcode ?? '').replace(/\D/g, ''); const n = String(l?.name ?? '').trim(); if (b && /[A-Za-z]{3}/.test(n)) named.set(b, n); }    out.lines = out.lines.map((l: any) => {      const line = { ...l };      const barcode = String(line.barcode ?? '').trim();      let name = String(line.name ?? '').trim();      if (barcode && name.startsWith(barcode)) name = name.slice(barcode.length).trim();      if (!/[A-Za-z]{3}/.test(name)) name = named.get(barcode.replace(/\D/g, '')) || nameFromRaw(barcode) || name;      if (name) line.name = name;      const qty = Number(line.qty ?? 0) || 0;      const unit = Number(line.unitCostCents ?? 0) || 0;      const total = Number(line.totalCents ?? 0) || 0;      if (qty <= 0 && (total > 0 || unit > 0)) {        line.qty = unit > 0 && total > 0 ? Math.max(1, Math.round(total / unit)) : 1;        if (!unit && total > 0) line.unitCostCents = Math.round(total / line.qty);      }      return line;    });  }  return out;
 }

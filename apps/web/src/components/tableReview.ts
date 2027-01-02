@@ -216,7 +216,7 @@ export function validCode(code: string) {
 }
 
 export function savingsMatch(row: string) {
-  return row.match(/\b([A-Z0-9+]+)\s+(?:[~_|:]+\s*)?(\d+\.\d\d)\s*-\s*N/i);
+  return row.match(/\b([A-Z0-9+]+)\s+(?:[~_|:]+\s*)?((?:\d{1,3}(?:,\d{3})+|\d+)\.\d\d)\s*-\s*N/i);
 }
 
 // Resolve a damaged extension only when independent columns agree.
@@ -405,7 +405,7 @@ async function tableReviewRaw(
       );
       // A clipped right edge can cause the OCR engine to discard the last
       // digit. Isolate the final total and give it a quiet white margin.
-      if (!/\d+\.\d{2}\s*$/.test(finalPrice)) {
+      if (!/(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}\s*$/.test(finalPrice)) {
         const strip = document.createElement('canvas');
         const width = Math.round(canvas.width * 0.085);
         const h = Math.round(((k * height) / lines.length) * 1.16);
@@ -432,13 +432,13 @@ async function tableReviewRaw(
         );
         await worker.setParameters({ tessedit_char_whitelist: '0123456789.' });
         finalPrice = (await worker.recognize(blob)).data.text.trim();
-        if (!/^\d+\.\d{2}$/.test(finalPrice)) {
+        if (!/^(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}$/.test(finalPrice)) {
           const y = top + height - h / k;
           const pack = await read(W * 0.65, y, W * 0.1, h / k);
           const count = lines[lines.length - 1].match(/^(\d+)\s/)?.[1];
-          const price = pack.match(/^\s*(\d+\.\d{2})\s*$/)?.[1];
+          const price = pack.match(/^\s*((?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2})\s*$/)?.[1];
           if (price && count) {
-            const computed = (+price * +count).toFixed(2);
+            const computed = (+price.replace(/,/g,'') * +count).toFixed(2);
             const printed = amounts[amounts.length - 1];
             const digits = printed?.price.replace(/\D/g, '');
             if (
@@ -469,7 +469,7 @@ async function tableReviewRaw(
         const column = amounts.find(
           (a) => Math.abs(a.y - top - (i + 0.5) * pitch) < pitch * 0.42,
         )?.price;
-        const readPrice = (s: string) => s.match(/(\d+\.\d{2})\s*$/)?.[1];
+        const readPrice = (s: string) => s.match(/((?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2})\s*$/)?.[1];
         const primary =
           reconcileCase(l, column ?? '') ||
           readPrice(tail) ||
@@ -564,9 +564,9 @@ async function tableReviewRaw(
       const items: ReviewItem[] = rows.map((l) => ({
         name: l
           .replace(/^[^\d]{0,4}\d{5,}\s+/, '')
-          .replace(/\s+\d+[.,]\d{1,2}\s*[^0-9]*$/, ''),
+          .replace(/\s+(?:\d{1,3}(?:,\d{3})+|\d+)[.,]\d{1,2}\s*[^0-9]*$/, ''),
         qty: '1',
-        cost: l.match(/(\d+\.\d\d)\s*[^0-9]*$/)?.[1] ?? '',
+        cost: l.match(/((?:\d{1,3}(?:,\d{3})+|\d+)\.\d\d)\s*[^0-9]*$/)?.[1] ?? '',
       }));
       const savings = await read(
         W * 0.31,
@@ -575,14 +575,14 @@ async function tableReviewRaw(
         height * 0.16,
       );
       await read(W * 0.556, top, W * 0.086, height);
-      const prices = words.filter((a) => /^\d+\.\d{2}$/.test(a[11]));
+      const prices = words.filter((a) => /^(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}$/.test(a[11]));
       if (
         prices.length >= items.length &&
         prices
           .slice(0, items.length)
           .every(
             (word, i) =>
-              !i || Math.abs(+word[7] - +prices[i - 1][7]) <= +word[9] * 1.6,
+              !i || Math.abs(+word[7] - +String(prices[i - 1][7]).replace(/,/g,'')) <= +word[9] * 1.6,
           )
       )
         items.forEach((item, i) => {
@@ -598,7 +598,7 @@ async function tableReviewRaw(
         });
       const discounts = savings
         .split('\n')
-        .filter((l) => /\d+\.\d\d\s*-\s*N/i.test(l));
+        .filter((l) => /(?:\d{1,3}(?:,\d{3})+|\d+)\.\d\d\s*-\s*N/i.test(l));
       for (const row of discounts) {
         const m = savingsMatch(row);
         if (!m) continue;
