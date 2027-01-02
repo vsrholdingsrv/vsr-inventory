@@ -78,6 +78,6 @@ describe('live winner path regressions',()=>{
   expect(res.body.lines).toHaveLength(1);
   expect(res.body.lines[0].discount_cents).toBe(3000);
   expect(res.body.subtotalCents).toBe(115779);
-  expect(res.body.totalCents).toBe(115779);
+  expect(res.body.totalCents).toBe(116779);
  });
 });

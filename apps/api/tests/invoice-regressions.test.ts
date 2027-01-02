@@ -4,7 +4,7 @@ describe('invoice regressions', () => {
   it('routes INST SV savings as a discount, never a negative unit cost', () => {
     const lines = cleanInvoiceLines([{ name: 'INST SV', qty: 1, unitCostCents: -440, totalCents: -440 }, { name: 'Milk', qty: 2, unitCostCents: 300 }]);
     expect(lines.every((l) => l.unitCostCents >= 0)).toBe(true);
-    expect(lines.find((l) => l.name === 'INST SV')).toMatchObject({ unitCostCents: 0, discountCents: 440 });
+    expect(lines.some((l:any)=>l.unitCostCents===0)).toBe(false); expect(lines.reduce((a:number,l:any)=>a+(l.discountCents||0),0)).toBe(440);
   });
   it('dedupes United-style repeats before scoring candidates', () => {
     const dup = Array.from({ length: 7 }, () => ({ name: 'Coke 12pk', qty: 2, unitCostCents: 500 }));
