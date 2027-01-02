@@ -214,7 +214,11 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
       `SELECT id, name, barcode, cost_cents FROM products WHERE company_id = $1::uuid`,
         [req.user?.companyId],
     );
-    body.lines = cleanInvoiceLines(body.lines) as typeof body.lines; const netCents = body.lines.reduce((s, l) => s + l.qty * l.unitCostCents - (l.discountCents ?? 0), 0); if (netCents > 0 && (!body.totalCents || body.totalCents < netCents * 0.5)) body.totalCents = netCents; const matched = matchInvoiceLines(body.lines, catalog);
+    const finalizeLinesBefore = body.lines.length;
+    const finalizedManual = finalizeLiveInvoice({ supplier: body.supplier, totalCents: body.totalCents, taxCents: 0, lines: cleanInvoiceLines(body.lines) } as any, null as any);
+    body.lines = (finalizedManual.lines || []) as typeof body.lines;
+    if (finalizedManual.totalCents) body.totalCents = finalizedManual.totalCents;
+    const netCents = body.lines.reduce((sum, l) => sum + l.qty * l.unitCostCents - (l.discountCents ?? 0), 0); if (netCents > 0 && (!body.totalCents || body.totalCents < netCents * 0.5)) body.totalCents = netCents; const matched = matchInvoiceLines(body.lines, catalog);
     const details: Record<string,unknown> = {};
     matched.forEach((line,i)=>{if(!line.qty || body.lines[i].missingPrice){line.productId=null;line.status='unmatched';}});
     const draft = await withTransaction(async (client) => {
@@ -261,6 +265,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
         ...draft,
         lines:lines.map(l=>({...l,...(details[l.id] as object)})),
         warnings: await draftWarnings(pool, draft, matched, catalog),
+      debug: { build: process.env.RENDER_GIT_COMMIT?.slice(0, 7) || process.env.GIT_COMMIT?.slice(0, 7) || 'dev', path: '/api/invoices/manual', reader: 'manual', finalize: true, finalizeLinesBefore, finalizeLinesAfter: body.lines.length },
       });
   } catch (err) {
     if (err instanceof z.ZodError) {
@@ -539,7 +544,7 @@ if (!extracted) throw new Error('no invoice lines extracted');
         ],
         // Which reader won, and the exact text it read — the UI shows this
         // (not the phone's own OCR text) in "What was read from the photo".
-        reader, debug:{build:(process.env.RENDER_GIT_COMMIT??'local').slice(0,7),path:'/invoices/scan',reader,candidates:cand,candidateTotals:(extracted as any).candidateTotals??[],grandTotalCents:(extracted as any).grandTotalCents,selectedTotalCents:extracted.totalCents??extracted.expectedTotalCents,rawHeader}, readerLog: reader + ' reader selected',
+        reader, debug:{build:(process.env.RENDER_GIT_COMMIT??'local').slice(0,7),path:'/invoices/scan',reader, finalize: true,candidates:cand,candidateTotals:(extracted as any).candidateTotals??[],grandTotalCents:(extracted as any).grandTotalCents,selectedTotalCents:extracted.totalCents??extracted.expectedTotalCents,rawHeader}, readerLog: reader + ' reader selected',
         rawText: reconText,
         rows,
         reconciliation: reconOverride
@@ -660,6 +665,7 @@ router.post('/text', async (req: Request, res: Response, next: NextFunction) => 
       savingsCents: extracted.savingsCents ?? null,
       lines,
       warnings: await draftWarnings(pool, draft, matched, catalog),
+      debug: { build: process.env.RENDER_GIT_COMMIT?.slice(0, 7) || process.env.GIT_COMMIT?.slice(0, 7) || 'dev', path: '/api/invoices/text', reader: 'text', finalize: true },
       reconciliation: reconcileInvoice(body.text, matched),
     });
   } catch (err) {

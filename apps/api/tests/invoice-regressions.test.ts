@@ -19,3 +19,13 @@ describe('invoice regressions', () => {
     expect(parsed.lines.find((l) => l.name.includes('Pepsi'))?.qty).toBe(4);
   });
 });
+import { finalizeLiveInvoice } from '../src/invoice';
+describe('manual/local-review finalize path', () => {
+  it('collapses 19 identical United lines and drops garbage at $3,586.64', () => {
+    const line = { name: 'UNITED TEST ITEM 12CT', qty: 1, unitCostCents: 358664, discountCents: 0 };
+    const lines = [...Array.from({ length: 19 }, () => ({ ...line })), { name: '7-ELEVEN THANK YOU', qty: 1, unitCostCents: 0, discountCents: 0 }, { name: 'TOTAL DUE', qty: 1, unitCostCents: 358664, discountCents: 0 }];
+    const out: any = finalizeLiveInvoice({ supplier: 'United', totalCents: 358664, lines: cleanInvoiceLines(lines as any) } as any, null as any);
+    expect(out.lines).toHaveLength(1);
+    expect(out.totalCents).toBe(358664);
+  });
+});
