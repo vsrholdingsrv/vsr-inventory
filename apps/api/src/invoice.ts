@@ -515,6 +515,8 @@ export interface InvoiceHeader {
   savingsCents?: number;
   totalCents?: number;
   expectedTotalCents?: number;
+  grandTotalCents?: number;
+  candidateTotals?: Array<{label:string;amountCents:number;kind:string}>;
 }
 
 export function extractInvoiceHeader(text: string): InvoiceHeader {
