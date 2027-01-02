@@ -29,7 +29,7 @@ const scanSchema = z.object({
   /** Cleaned photo (PNG) sent by the browser — read by Vision/OpenAI on the
    * server. The browser sends the cleaned image, not the original file:
    * an iPhone photo is HEIC, which Vision cannot read (v0.1.12). */
-  imageBase64: z.string().optional(), imageStripsBase64: z.array(z.string()).max(6).optional(),
+  imageBase64: z.string().optional(), imageStripsBase64: z.array(z.string()).max(8).optional(),
   /** OCR text read from the photo by Tesseract.js in the browser. */
   ocrText: z.string().optional(),
   /** Rows rebuilt from Tesseract word positions (see InvoiceScan). */
