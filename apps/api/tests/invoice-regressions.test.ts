@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, test, assert } from 'vitest';
 import { chooseBestLineSet, cleanInvoiceLines, parseVisionInvoice } from '../src/invoice';
 describe('invoice regressions', () => {
   it('routes INST SV savings as a discount, never a negative unit cost', () => {
@@ -19,7 +19,7 @@ describe('invoice regressions', () => {
     expect(parsed.lines.find((l) => l.name.includes('Pepsi'))?.qty).toBe(4);
   });
 });
-import { finalizeLiveInvoice } from '../src/invoice';
+import { finalizeLiveInvoice, resolveTotalCents } from '../src/invoice';
 describe('manual/local-review finalize path', () => {
   it('collapses 19 identical United lines and drops garbage at $3,586.64', () => {
     const line = { name: 'UNITED TEST ITEM 12CT', qty: 1, unitCostCents: 358664, discountCents: 0 };
