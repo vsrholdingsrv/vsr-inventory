@@ -370,7 +370,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
             if (ai.lines.length > 0) {
               extracted = {
                 supplier: ai.supplier,
-                invoiceNumber: ai.invoiceNumber, invoiceDate: ai.invoiceDate, subtotalCents: ai.subtotalCents, taxCents: ai.taxCents, totalCents: ai.totalCents, surchargeCents: ai.surchargeCents, savingsCents: (ai as any).savingsCents, grandTotalCents: ai.grandTotalCents, lines: ai.lines,
+                invoiceNumber: ai.invoiceNumber, invoiceDate: ai.invoiceDate, subtotalCents: ai.subtotalCents, taxCents: ai.taxCents, totalCents: ai.totalCents, surchargeCents: ai.surchargeCents, savingsCents: (ai as any).savingsCents, grandTotalCents: (ai as any).grandTotalCents, lines: ai.lines,
               };
               reader = 'openai'; cand.openai=extracted?.lines?.length??0;
               reconOverride = {
