@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { readInvoiceWithVision, groupVisionWords } from '../src/vision';
+import { readInvoiceWithVision, readInvoiceWithVisionTiled, mergeStripRows, groupVisionWords } from '../src/vision';
 import { parseOcrRows, reconcileInvoice } from '../src/invoice';
 
 // Build a Vision-shaped response from exact invoice text: one word per
@@ -225,5 +225,32 @@ describe('Google Vision invoice read (0.1.10)', () => {
     expect(rows).toEqual(['RB1718 48 $80.78', '611269991000', 'RB249731 24']);
   });
   it('groups rotated exception OCR by column band', () => { const w = (text: string, yc: number, xc: number) => ({ text, left: xc - 10, yc, xc, width: 20, height: 120, dx: 0, dy: 120 }); expect(groupVisionWords([w('EXCEPTION', 100, 900), w('REPORT', 260, 900), w('RB249731', 100, 800), w('24', 260, 800), w('$53.11', 400, 800), w('611269002706', 100, 700)], 1720)).toEqual(['EXCEPTION REPORT', 'RB249731 24 $53.11', '611269002706']);
+  });
+});
+
+describe('tiled Vision OCR', () => {
+  it('merges overlapping strips without duplicating the overlap', () => {
+    const a = ['HDR', '1 111 AAA COLA 12OZ $10.00', '2 222 BBB COLA 12OZ $20.00', '3 333 CCC COLA 12OZ $30.00'];
+    const b = ['2 222 BBB COLA 12OZ $20.00', '3 333 CCC COLA 12OZ $30.00', '4 444 DDD COLA 12OZ $40.00'];
+    expect(mergeStripRows([a, b])).toEqual([...a, '4 444 DDD COLA 12OZ $40.00']);
+  });
+  it('does not collapse a similar line with a different barcode', () => {
+    const a = ['1 111111111111 AAA COLA 12OZ $10.00'];
+    const b = ['1 222222222222 AAA COLA 12OZ $10.00', 'TOTAL $20.00'];
+    expect(mergeStripRows([a, b])).toHaveLength(3);
+  });
+  it('header text from full read, rows from strips, strip failure tolerated', async () => {
+    const fetchFn = vi.fn(async (_url: any, init: any) => {
+      const content = JSON.parse(init.body).requests[0].image.content;
+      if (content === 'BAD') return { ok: false, status: 500, json: async () => ({}) } as any;
+      const text = content === 'FULL'
+        ? 'Acme Wholesale Inc Invoice 12345 Total $60.00'
+        : content === 'S1' ? 'HDR LINE\n1 111 AAA COLA $10.00\n2 222 BBB COLA $20.00'
+        : '2 222 BBB COLA $20.00\n3 333 CCC COLA $30.00\nTOTAL $60.00';
+      return { ok: true, json: async () => ({ responses: [{ fullTextAnnotation: { text, pages: [] } }] }) } as any;
+    });
+    const out = await readInvoiceWithVisionTiled('FULL', ['S1', 'BAD', 'S2'], 'k', fetchFn as any);
+    expect(out.text).toContain('Acme Wholesale');
+    expect(out.rows).toEqual(['HDR LINE', '1 111 AAA COLA $10.00', '2 222 BBB COLA $20.00', '3 333 CCC COLA $30.00', 'TOTAL $60.00']);
   });
 });
