@@ -149,7 +149,7 @@ export function invoicesRouter(pool: Pool): Router {
           subtotalCents: extracted.subtotalCents,
           taxCents: extracted!.taxCents,
           surchargeCents: extracted.surchargeCents,
-          totalCents: resolveTotalCents(extracted.totalCents, extracted.expectedTotalCents),
+          totalCents: resolveTotalCents(extracted.totalCents, extracted.expectedTotalCents, extracted),
           lines: matched,
         });
         for (const line of matched) {
@@ -326,7 +326,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
         for(const line of lines) Object.assign(line,rawHeader.details[line.id]);
         lines.sort((a,b)=>a.index-b.index);
       }
-    res.json({ ...scans[0], invoiceDate: rawHeader.invoiceDate, subtotalCents: rawHeader.subtotalCents, taxCents: rawHeader.taxCents, surchargeCents: rawHeader.surchargeCents, totalCents: resolveTotalCents(rawHeader.totalCents, rawHeader.expectedTotalCents), lines, warnings });
+    res.json({ ...scans[0], invoiceDate: rawHeader.invoiceDate, subtotalCents: rawHeader.subtotalCents, taxCents: rawHeader.taxCents, surchargeCents: rawHeader.surchargeCents, savingsCents: rawHeader.savingsCents, expectedTotalCents: resolveTotalCents(rawHeader.totalCents, rawHeader.expectedTotalCents, {...rawHeader, lines}), candidateTotals: rawHeader.candidateTotals, totalCents: resolveTotalCents(rawHeader.totalCents, rawHeader.expectedTotalCents, {...rawHeader, lines}), lines, warnings });
     } catch (err) {
       next(err);
     }
@@ -398,7 +398,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
           const visionScore = lineSetScore(cleanInvoiceLines(visionLines), visionParsed.totalCents ?? undefined);
           const currentScore = extracted ? lineSetScore(cleanInvoiceLines(extracted.lines), extracted.totalCents ?? undefined) : -Infinity;
           if (!extracted || shouldUseVisionCandidate(currentScore, extracted.lines?.length ?? 0, visionScore, visionLines.length, vision.text ?? '')) {
-            extracted = mergeParsedHeader(extracted ?? {}, { ...visionParsed, lines: visionLines }) as typeof extracted; if(extracted) extracted.totalCents=resolveTotalCents(extracted.totalCents, extracted.expectedTotalCents);
+            extracted = mergeParsedHeader(extracted ?? {}, { ...visionParsed, lines: visionLines }) as typeof extracted; if(extracted) extracted.totalCents=resolveTotalCents(extracted.totalCents, extracted.expectedTotalCents, extracted);
             reconText = vision.text; reader = 'vision'; rows = vision.rows;
           } else if (extracted) {
             extracted = mergeParsedHeader({ ...visionParsed }, { ...extracted }) as typeof extracted; reconText = vision.text || reconText;
@@ -504,7 +504,7 @@ if (!extracted) throw new Error('no invoice lines extracted');
           subtotalCents: extracted.subtotalCents,
           taxCents: extracted!.taxCents,
           surchargeCents: extracted.surchargeCents,
-          totalCents: resolveTotalCents(extracted.totalCents, extracted.expectedTotalCents),
+          totalCents: resolveTotalCents(extracted.totalCents, extracted.expectedTotalCents, extracted),
           lines: matched,
         });
         for (const line of matched) {
@@ -634,7 +634,7 @@ router.post('/text', async (req: Request, res: Response, next: NextFunction) => 
         subtotalCents: extracted.subtotalCents,
         taxCents: extracted!.taxCents,
         surchargeCents: extracted.surchargeCents,
-        totalCents: resolveTotalCents(extracted.totalCents, extracted.expectedTotalCents),
+        totalCents: resolveTotalCents(extracted.totalCents, extracted.expectedTotalCents, extracted),
         lines: matched,
       });
       for (const line of matched) {

@@ -590,7 +590,7 @@ function mapInvoiceDraft(row: InvoiceDraftRow): InvoiceDraft {
     debug: (row as any).debug,
     subtotalCents: row.subtotalCents ?? undefined,
     savingsCents: row.savingsCents ?? (row as any).debug?.rawHeader?.savingsCents ?? undefined,
-    totalCents: row.totalCents ?? row.reconciliation?.expectedTotalCents ?? undefined,
+    totalCents: resolveDisplayTotal(row, row.reconciliation),
     taxCents: row.taxCents ?? undefined,
     surchargeCents: row.surchargeCents ?? undefined,
     id: row.id,
@@ -1604,3 +1604,4 @@ export interface Hosted {
 export async function hosted(action: 'status'|'checkout'|'portal', plan?: 'core'|'pro'): Promise<Hosted> {
   return request('/api/billing/hosted', {method:'POST', body:JSON.stringify({storeId:await defaultStoreId(),action,plan})});
 }
+function resolveDisplayTotal(row:any,reconciliation:any):number|undefined{const raw=row?.debug?.rawHeader??{};const total=Number(row?.totalCents??raw.totalCents??0)||undefined;const sub=Number(row?.subtotalCents??raw.subtotalCents??0)||0;const sav=Number(row?.savingsCents??raw.savingsCents??0)||0;const tax=Number(row?.taxCents??raw.taxCents??0)||0;const sur=Number(row?.surchargeCents??raw.surchargeCents??0)||0;const lineNet=(Array.isArray(row?.lines)?row.lines:[]).reduce((a:number,l:any)=>a+Math.max(0,Math.round(Number(l?.qty??1)*Number(l?.unitCostCents??0))-Number(l?.discountCents??0)),0);const post=sav>0&&lineNet>0&&Math.abs(lineNet-(sub+sav))<=Math.max(100,sub*0.02);const derived=sub>0?(post?sub+tax+sur:sub-sav+tax+sur):0;const cand=[row?.expectedTotalCents,raw.expectedTotalCents,raw.grandTotalCents,reconciliation?.expectedTotalCents,...(((row?.candidateTotals??raw.candidateTotals)??[]).filter((c:any)=>/grand|total/i.test(String(c?.kind??c?.label??""))).map((c:any)=>c?.amountCents))].map((v:any)=>Number(v??0)).filter((v:number)=>v>0);if(total){const suf=[...cand,derived].filter(v=>v>total&&String(v).endsWith(String(total)));if(suf.length)return suf[0];if(sur>0&&derived===total+sur)return derived;if(cand[0]&&total<cand[0]*0.5)return cand[0];if(derived>0&&total<derived*0.5)return derived;return total;}return cand[0]??(derived>0?derived:undefined);}
