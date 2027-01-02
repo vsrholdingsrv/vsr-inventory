@@ -690,18 +690,18 @@ export function cleanReview(review: Review | null): Review | null {
     const name = (i.name || '').trim();
     if (name.length < 3 || !/[a-z]{3}/i.test(name)) return false;
     if (name.toLowerCase() === (review.supplier || '').trim().toLowerCase()) return false;
-    if (junk.test(name) && (!i.cost || /savings|total|tax|final exception|shortage|net received/i.test(name))) return false;
+    if (/^(7[-\s]?eleven|eleven|exception|merchandise|visa|mastercard|amex|discover|debit|credit\s+card|tender|payment|paid|items?\s+sold|rewards?|points?|amount\s+due|thank|welcome)\b/i.test(name) || /^(store|register|cashier)\s*#?\d/i.test(name)) return false; if (junk.test(name) && (!i.cost || /savings|total|tax|final exception|shortage|net received/i.test(name))) return false;
     if (!i.qty && !i.cost && named.has(name.toLowerCase())) return false;
     const key = [name.toLowerCase(), i.qty || '', i.cost || '', i.barcode || ''].join('|');
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
   });
-  const net = items.reduce((s, i) => s + (parseFloat(i.cost || '0') || 0) - (parseFloat(i.discount || '0') || 0), 0);
+  const net = items.reduce((s, i) => s + (parseFloat(i.qty || '1') || 1) * (parseFloat(i.cost || '0') || 0) - (parseFloat(i.discount || '0') || 0), 0);
   const disc = items.reduce((s, i) => s + (parseFloat(i.discount || '0') || 0), 0);
   let total = review.total;
   const t = parseFloat(total || '0') || 0;
-  if (net > 0 && (!t || t < net * 0.5 || (disc > 0 && Math.abs(t - disc) < 0.01))) total = net.toFixed(2);
+  const text = review.text || ''; const money = (re: RegExp) => { let v = 0; for (const m of text.matchAll(re)) v = Math.max(v, parseFloat(String(m[1]).replace(/[$,]/g, '')) || 0); return v; }; const grand = money(/grand\s+total[^0-9$]{0,24}\$?\s*([0-9][0-9,]*\.[0-9]{2})/gi); const sur = money(/surcharge[^0-9$]{0,24}\$?\s*([0-9][0-9,]*\.[0-9]{2})/gi); const tax = money(/\btax[^0-9$]{0,24}\$?\s*([0-9][0-9,]*\.[0-9]{2})/gi); const expected = net + sur + tax; if (net > 0 && grand >= net * 0.98 && grand - expected >= -1 && grand - expected <= Math.max(25, net * 0.05)) total = grand.toFixed(2); else if (net > 0 && (!t || t < net * 0.5 || (disc > 0 && Math.abs(t - disc) < 0.01) || Math.abs(t - net) < 1)) total = expected.toFixed(2);
   return { ...review, items, total, date: review.date || readDate(review.text || '') };
 }
 
