@@ -326,7 +326,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
         for(const line of lines) Object.assign(line,rawHeader.details[line.id]);
         lines.sort((a,b)=>a.index-b.index);
       }
-    res.json({ ...scans[0], invoiceDate: rawHeader.invoiceDate, subtotalCents: rawHeader.subtotalCents, taxCents: rawHeader.taxCents, surchargeCents: rawHeader.surchargeCents, savingsCents: rawHeader.savingsCents, expectedTotalCents: resolveTotalCents(rawHeader.totalCents, rawHeader.expectedTotalCents, {...rawHeader, lines}), candidateTotals: rawHeader.candidateTotals, totalCents: resolveTotalCents(rawHeader.totalCents, rawHeader.expectedTotalCents, {...rawHeader, lines}), lines, warnings });
+    res.json({ ...scans[0], invoiceDate: rawHeader.invoiceDate, subtotalCents: rawHeader.subtotalCents, taxCents: rawHeader.taxCents, surchargeCents: rawHeader.surchargeCents ?? (rawHeader.candidateTotals??[]).find((c:any)=>/surcharge|fuel/i.test(String(c?.kind??c?.label??"")))?.amountCents, savingsCents: rawHeader.savingsCents, expectedTotalCents: resolveTotalCents(rawHeader.totalCents, rawHeader.expectedTotalCents, {...rawHeader, lines}), candidateTotals: rawHeader.candidateTotals, totalCents: resolveTotalCents(rawHeader.totalCents, rawHeader.expectedTotalCents, {...rawHeader, lines}), lines, warnings });
     } catch (err) {
       next(err);
     }
