@@ -127,10 +127,28 @@ function ocrQualityScore(text: string): number {
   }
   return good / tokens.length;
 }
-async function rotateBlob(blob: Blob, degrees: 90 | 270): Promise<Blob> {
+function scanScore(d: any): number {
+  const lines = Array.isArray(d?.lines) ? d.lines : [];
+  const priced = lines.filter((l: any) => Number(l?.unitCostCents || 0) > 0 || Number(l?.totalCents || 0) > 0).length;
+  const zero = lines.length - priced;
+  const raw = String(d?.rawText || '');
+  const keywords = (raw.match(/\b(total|subtotal|invoice|tax|qty|amount|price|item|receipt)\b/gi) || []).length;
+  return ocrQualityScore(raw) * 100 + priced * 8 + lines.length * 2 + keywords * 4 + (Number(d?.totalCents || 0) > 0 ? 15 : 0) + (d?.supplierName ? 10 : 0) - zero * 6;
+}
+function isGarbledScan(d: any): boolean {
+  const lines = Array.isArray(d?.lines) ? d.lines : [];
+  const priced = lines.filter((l: any) => Number(l?.unitCostCents || 0) > 0 || Number(l?.totalCents || 0) > 0).length;
+  const raw = String(d?.rawText || '');
+  if (priced === 0) return true;
+  if (lines.length > 0 && (lines.length - priced) / lines.length > 0.6) return true;
+  // Rotated photos OCR as garbled raw text even when the server returns a draft.
+  if (raw && ocrQualityScore(raw) < 0.42 && priced < 3) return true;
+  return false;
+}
+async function rotateBlob(blob: Blob, degrees: 90 | 180 | 270): Promise<Blob> {
   const bmp = await createImageBitmap(blob);
   const canvas = document.createElement('canvas');
-  canvas.width = bmp.height; canvas.height = bmp.width;
+  canvas.width = degrees === 180 ? bmp.width : bmp.height; canvas.height = degrees === 180 ? bmp.height : bmp.width;
   const ctx = canvas.getContext('2d');
   if (!ctx) return blob;
   ctx.translate(canvas.width / 2, canvas.height / 2);
@@ -303,7 +321,7 @@ export default function InvoiceScan() {
           ? groupWordsIntoRows(data.tsv, clean.height)
           : [];
               if (ocrQualityScore(text) < 0.35) {
-          for (const deg of [90, 270] as const) {
+          for (const deg of [90, 270, 180] as const) {
             setOcrStatus('Photo looks sideways - retrying rotated...');
             const rotated = await rotateBlob(clean.blob, deg);
             const r = await worker.recognize(rotated, {}, { text: true, tsv: true });
@@ -332,11 +350,26 @@ export default function InvoiceScan() {
         let lastErr: unknown = scanErr; created = undefined;
         for (const deg of [90, 270] as const) {
           setOcrStatus('No lines read - retrying photo rotated...');
-          try { created = await scanInvoice(await rotateBlob(clean.blob, deg), undefined, '', undefined); break; } catch (e) { lastErr = e; }
+          try { const cand = await scanInvoice(await rotateBlob(clean.blob, deg), undefined, '', undefined); if (!created || scanScore(cand) > scanScore(created)) { if (created?.id) deleteInvoiceDraft(created.id).catch(() => {}); created = cand; } else if (cand?.id) deleteInvoiceDraft(cand.id).catch(() => {}); if (!isGarbledScan(created)) break; } catch (e) { lastErr = e; }
         }
         if (!created) throw lastErr;
       }
-      setDraft(created);
+      if (cloudRead && created && isGarbledScan(created)) {
+      // Server returned a draft but the raw read is garbled (rotated photo):
+      // re-OCR at the other rotations and keep the best-scoring draft.
+      for (const deg of [90, 270, 180] as const) {
+        setOcrStatus('Read looks rotated - retrying photo rotated...');
+        try {
+          const cand = await scanInvoice(await rotateBlob(clean.blob, deg), undefined, '', undefined);
+          if (scanScore(cand) > scanScore(created)) {
+            if (created?.id) deleteInvoiceDraft(created.id).catch(() => {});
+            created = cand;
+          } else if (cand?.id) deleteInvoiceDraft(cand.id).catch(() => {});
+          if (!isGarbledScan(created)) break;
+        } catch { /* keep best draft so far */ }
+      }
+    }
+    setDraft(created);
       // Show the text the server's reader actually used — not the phone's
       // own read, which is only the fallback.
       if (created.rawText) setOcrText(created.rawText);
