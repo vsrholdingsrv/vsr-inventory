@@ -122,7 +122,7 @@ export async function readInvoiceWithVision(
         requests: [
           {
             image: { content: clean },
-            features: [{ type: 'DOCUMENT_TEXT_DETECTION' }],
+            features: [{ type: 'DOCUMENT_TEXT_DETECTION' }], imageContext: { languageHints: ['en'] },
           },
         ],
       }),

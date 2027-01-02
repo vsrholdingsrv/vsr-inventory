@@ -25,6 +25,58 @@ import {
  * exactly at 1600px (proven by every direct probe), so the extra pixels
  * bought nothing.
  */
+/**
+ * Full-resolution image for the cloud (Google Vision) reader.
+ *
+ * preprocessImage() below caps width at 1600px, grayscales, contrast-
+ * stretches and sharpens - fine for on-device Tesseract, but it destroys
+ * small invoice text before Vision ever sees it (live reads came back
+ * with most raw lines missing). Vision's DOCUMENT_TEXT_DETECTION wants
+ * the original photo: native pixel dimensions, colour, no sharpening.
+ * We only re-encode as high-quality JPEG to bake in EXIF orientation
+ * (and to turn HEIC into something Vision accepts), stepping quality
+ * down - and only as a last resort size - if the payload would exceed
+ * the API/Vision request limits. ~6.5MB binary is ~8.7MB of base64.
+ */
+const CLOUD_IMAGE_MAX_BYTES = 6_500_000;
+async function fullResImageForCloud(file: File): Promise<Blob> {
+  // Lossless originals need no re-encode at all.
+  if (file.type === 'image/png' && file.size <= CLOUD_IMAGE_MAX_BYTES) return file;
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = () => reject(new Error('Could not read that image.'));
+      i.src = url;
+    });
+    const encode = (scale: number, quality: number) =>
+      new Promise<Blob | null>((resolve) => {
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return resolve(null);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob(resolve, 'image/jpeg', quality);
+      });
+    let best: Blob | null = null;
+    for (const quality of [0.92, 0.88, 0.82, 0.76]) {
+      const blob = await encode(1, quality);
+      if (blob) { best = blob; if (blob.size <= CLOUD_IMAGE_MAX_BYTES) return blob; }
+    }
+    // Still too big at native size: shrink gently rather than fail.
+    for (let scale = 0.85; scale >= 0.5; scale *= 0.85) {
+      const blob = await encode(scale, 0.85);
+      if (blob) { best = blob; if (blob.size <= CLOUD_IMAGE_MAX_BYTES) return blob; }
+    }
+    if (best) return best;
+    throw new Error('Could not prepare that image.');
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 async function preprocessImage(file: File): Promise<{ blob: Blob; width: number; height: number }> {
   const url = URL.createObjectURL(file);
   try {
@@ -271,6 +323,10 @@ export default function InvoiceScan() {
     try {
       setOcrStatus('Cleaning up the photo…');
       let clean = await preprocessImage(file);
+      // Vision gets the full-resolution photo; only Tesseract gets the
+      // downscaled/greyscaled `clean` image. Fall back to clean if the
+      // browser cannot decode the original (e.g. HEIC off Safari).
+      const cloudBlob = cloudRead ? await fullResImageForCloud(file).catch(() => clean.blob) : null;
       setOcrStatus('Reading the invoice photo…');
       let text = '';
       let rows: string[] = [];
@@ -336,7 +392,7 @@ export default function InvoiceScan() {
         }
 } catch (error) {
         if(!cloudRead)throw error;
-        // The server can still read the cleaned image when the browser worker fails.
+        // The server can still read the full-resolution image when the browser worker fails.
         setOcrStatus('Trying the server reader…');
       }
       setOcrStatus('Matching lines to the catalog…');
@@ -344,13 +400,13 @@ export default function InvoiceScan() {
         throw new Error('No text was readable. Try a clearer photo, paste invoice text, or enter the lines manually.');
       }
       let created;
-      try { created = await scanInvoice(cloudRead ? clean.blob : null, undefined, text, rows.length ? rows : undefined); }
+      try { created = await scanInvoice(cloudBlob, undefined, text, rows.length ? rows : undefined); }
       catch (scanErr) {
         if (!cloudRead) throw scanErr;
         let lastErr: unknown = scanErr; created = undefined;
         for (const deg of [90, 270] as const) {
           setOcrStatus('No lines read - retrying photo rotated...');
-          try { const cand = await scanInvoice(await rotateBlob(clean.blob, deg), undefined, '', undefined); if (!created || scanScore(cand) > scanScore(created)) { if (created?.id) deleteInvoiceDraft(created.id).catch(() => {}); created = cand; } else if (cand?.id) deleteInvoiceDraft(cand.id).catch(() => {}); if (!isGarbledScan(created)) break; } catch (e) { lastErr = e; }
+          try { const cand = await scanInvoice(await rotateBlob(cloudBlob!, deg), undefined, '', undefined); if (!created || scanScore(cand) > scanScore(created)) { if (created?.id) deleteInvoiceDraft(created.id).catch(() => {}); created = cand; } else if (cand?.id) deleteInvoiceDraft(cand.id).catch(() => {}); if (!isGarbledScan(created)) break; } catch (e) { lastErr = e; }
         }
         if (!created) throw lastErr;
       }
@@ -360,7 +416,7 @@ export default function InvoiceScan() {
       for (const deg of [90, 270, 180] as const) {
         setOcrStatus('Read looks rotated - retrying photo rotated...');
         try {
-          const cand = await scanInvoice(await rotateBlob(clean.blob, deg), undefined, '', undefined);
+          const cand = await scanInvoice(await rotateBlob(cloudBlob!, deg), undefined, '', undefined);
           if (scanScore(cand) > scanScore(created)) {
             if (created?.id) deleteInvoiceDraft(created.id).catch(() => {});
             created = cand;
