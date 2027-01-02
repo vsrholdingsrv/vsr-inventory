@@ -642,10 +642,10 @@ export async function scanInvoice(
   ocrRows?: string[],
 ): Promise<InvoiceDraft> {
   const sid = await defaultStoreId(storeId);
-  const imageBase64 = image ? await fileToBase64(image) : undefined;
+  const imageBase64 = image ? await fileToBase64(image) : undefined; const imageStripsBase64 = image ? await imageStripsForVision(image) : undefined;
   const row = await request<InvoiceDraftRow>('/api/invoices/scan', {
     method: 'POST',
-    body: JSON.stringify({ storeId: sid, imageBase64, ocrText, ocrRows }),
+    body: JSON.stringify({ storeId: sid, imageBase64, imageStripsBase64, ocrText, ocrRows }),
   });
   return mapInvoiceDraft(row);
 }
@@ -1605,3 +1605,32 @@ export async function hosted(action: 'status'|'checkout'|'portal', plan?: 'core'
   return request('/api/billing/hosted', {method:'POST', body:JSON.stringify({storeId:await defaultStoreId(),action,plan})});
 }
 function resolveDisplayTotal(row:any,reconciliation:any):number|undefined{const raw=row?.debug?.rawHeader??{};const total=Number(row?.totalCents??raw.totalCents??0)||undefined;const sub=Number(row?.subtotalCents??raw.subtotalCents??0)||0;const sav=Number(row?.savingsCents??raw.savingsCents??0)||0;const tax=Number(row?.taxCents??raw.taxCents??0)||0;const sur=Number(row?.surchargeCents??raw.surchargeCents??0)||Number((((row?.candidateTotals??raw.candidateTotals)??[]).find((c:any)=>/surcharge|fuel/i.test(String(c?.kind??"")+" "+String(c?.label??"")))?.amountCents)??0)||0;const lineNet=(Array.isArray(row?.lines)?row.lines:[]).reduce((a:number,l:any)=>a+Math.max(0,Math.round(Number(l?.qty??l?.quantity??1)*Number(l?.unitCostCents??l?.unit_cost_cents??l?.costCents??0))-Number(l?.discountCents??0)),0);const post=sav>0&&lineNet>0&&(Math.abs(lineNet-(sub+sav))<=Math.max(100,sub*0.02)||Math.abs(lineNet-sub)<=Math.max(100,sub*0.02));const derived=sub>0?(post?sub+tax+sur:sub-sav+tax+sur):0;const cand=[row?.expectedTotalCents,raw.expectedTotalCents,raw.grandTotalCents,reconciliation?.expectedTotalCents,...(((row?.candidateTotals??raw.candidateTotals)??[]).filter((c:any)=>/grand|total/i.test(String(c?.kind??"")+" "+String(c?.label??""))).map((c:any)=>c?.amountCents))].map((v:any)=>Number(v??0)).filter((v:number)=>v>0);if(total){const suf=[...cand,derived].filter(v=>v>total&&String(v).endsWith(String(total)));if(suf.length)return suf[0];if(sur>0&&derived===total+sur)return derived;if(cand[0]&&total<cand[0]*0.5)return cand[0];if(derived>0&&total<derived*0.5)return derived;return total;}return cand[0]??(derived>0?derived:undefined);}
+
+/** Tiled OCR: slice the photo into 4 overlapping horizontal strips (40% of
+ * height each, stepping 20%) so Vision reads each band with text ~2.5x
+ * taller in frame. Full photo still sent for header/total. Best-effort:
+ * any failure returns undefined and the scan falls back to full-only. */
+async function imageStripsForVision(image: Blob): Promise<string[] | undefined> {
+  try {
+    const bmp = await createImageBitmap(image);
+    const { width, height } = bmp;
+    if (height < 600 || width < 200) return undefined;
+    const stripH = Math.ceil(height * 0.4);
+    const step = Math.ceil(height * 0.2);
+    const strips: string[] = [];
+    for (let y = 0; y < height; y += step) {
+      const h = Math.min(stripH, height - y);
+      if (h < height * 0.15) break;
+      const canvas = document.createElement('canvas');
+      canvas.width = width; canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return undefined;
+      ctx.drawImage(bmp, 0, y, width, h, 0, 0, width, h);
+      const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/jpeg', 0.92));
+      if (!blob) return undefined;
+      strips.push(await fileToBase64(blob));
+      if (y + h >= height) break;
+    }
+    return strips.length > 1 ? strips : undefined;
+  } catch { return undefined; }
+}
