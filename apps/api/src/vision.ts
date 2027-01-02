@@ -27,7 +27,7 @@ export interface VisionWord {
   /** Vertical centre in pixels. */
   yc: number;
   height?: number;
-  confidence?: number;
+  confidence?: number;  xc?: number;  width?: number;  dx?: number;  dy?: number;
 }
 
 export interface VisionRead {
@@ -53,7 +53,7 @@ interface VisionApiResponse {
                 vertices?: { x?: number; y?: number }[];
               };
               symbols?: { text?: string; confidence?: number }[];
-  confidence?: number;
+  confidence?: number;  xc?: number;  width?: number;  dx?: number;  dy?: number;
             }[];
           }[];
         }[];
@@ -77,6 +77,8 @@ interface VisionApiResponse {
  * it, as the invoice prints it.
  */
 export function groupVisionWords(words: VisionWord[], imageHeight: number): string[] {
+  const vert = words.filter((w) => Math.abs(w.dy ?? 0) > Math.abs(w.dx ?? 0) && w.xc != null);
+  if (words.length && vert.length > words.length / 2) { const dir = vert.reduce((s, w) => s + Math.sign(w.dy ?? 0), 0) >= 0 ? 1 : -1; return groupVisionWords(words.map((w) => ({ text: w.text, yc: dir > 0 ? -(w.xc ?? 0) : (w.xc ?? 0), left: dir > 0 ? w.yc : -w.yc, height: w.width ?? w.height, width: w.height, xc: w.yc, dx: 1, dy: 0, confidence: w.confidence })), imageHeight); }
   words = words.filter((w, i) => !words.some((o, j) => j !== i && Math.abs(o.yc - w.yc) <= Math.max(o.height??0, w.height??0) * 0.6 && Math.abs(o.left - w.left) <= Math.max(o.height??0, w.height??0) && o.text.toLowerCase().replace(/[^a-z0-9]/g, "") === w.text.toLowerCase().replace(/[^a-z0-9]/g, "") && ((o.confidence ?? 0) > (w.confidence ?? 0) || ((o.confidence ?? 0) === (w.confidence ?? 0) && j < i))));
   // Vision returns words in block/column order (every description, then
   // every price), not row order. Old grouping took the FIRST row within
@@ -135,7 +137,7 @@ export async function readInvoiceWithVision(
     throw new Error(`Google Vision error: ${first.error.message ?? 'unknown'}.`);
   }
   const annotation = first?.fullTextAnnotation;
-  const text = annotation?.text ?? '';
+  let text = annotation?.text ?? '';
   if (text.trim().length < 20) {
     throw new Error('Google Vision could not read any text from this photo.');
   }
@@ -156,13 +158,17 @@ export async function readInvoiceWithVision(
           left: Math.min(...xs),
           yc: (Math.min(...ys) + Math.max(...ys)) / 2,
           height: Math.max(...ys) - Math.min(...ys),
+            xc: (Math.min(...xs) + Math.max(...xs)) / 2,
+            width: Math.max(...xs) - Math.min(...xs),
+            dx: (vertices[1]?.x ?? 0) - (vertices[0]?.x ?? 0),
+            dy: (vertices[1]?.y ?? 0) - (vertices[0]?.y ?? 0),
         });
       }
     }
   }
   return {
     text,
-    rows: imageHeight > 0 ? groupVisionWords(words, imageHeight) : [],
+    rows: (() => { const rows = imageHeight > 0 ? groupVisionWords(words, imageHeight) : []; if (words.filter((w) => Math.abs(w.dy ?? 0) > Math.abs(w.dx ?? 0)).length > words.length / 2) text = rows.join('\n'); return rows; })(),
     imageHeight,
   };
 }

@@ -520,7 +520,7 @@ export interface InvoiceHeader {
 }
 
 export function extractInvoiceHeader(text: string): InvoiceHeader {
-  const raw = text ?? '';
+  const raw = normalizeRotatedOcrText(text ?? '');
   const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const labelSplit = /\s+(?=(?:total\s+(?:savings|svgs?)|instant\s+savings|you\s+saved|sub\s*-?\s*total|grand\s+total|balance\s+due|amount\s+due|total\s+due|savings|total|tax|visa|mastercard|amex|discover|tender|payment)\b[^0-9$]*-?\$?\d)/gi;
   lines.splice(0, lines.length, ...lines.flatMap((l) => l.split(labelSplit).map((x) => x.trim()).filter(Boolean)));
@@ -1490,7 +1490,7 @@ function simpleReceiptLines(text:string){
   }
   return out;
 }
-export function parseOcrText(text:string,...rest:any[]){
+export function parseOcrText(text:string,...rest:any[]){text=normalizeRotatedOcrText(text);
   const header:any=extractInvoiceHeader(text);
   const cleanedText=String(text||"").split(/\r?\n/).filter((l)=>!/^\s*(tid|terminal\s*id|mid|merchant\s*id|auth|approval|batch|trace)\b/i.test(l)).join("\n");
   let result:any=(parseOcrTextInner as any)(cleanedText,...rest);
@@ -1509,19 +1509,21 @@ export function parseOcrText(text:string,...rest:any[]){
   return {...result,lines:cleanInvoiceLines(result.lines||[],opts),totalCents:totalCents||result.totalCents,subtotalCents:header.subtotalCents??result.subtotalCents,taxCents:header.taxCents??result.taxCents,totalSavingsCents:header.savingsCents??result.totalSavingsCents};
 }
 
+export function liveTotalCents(netC: number, extracted: any, raw: any): number { const sur = Math.max(extracted?.surchargeCents ?? 0, raw?.surchargeCents ?? 0); if (!(netC > 0) || !(sur > 0)) return netC; const tax = Math.max(extracted?.taxCents ?? 0, raw?.taxCents ?? 0); const sub = Math.max(extracted?.subtotalCents ?? 0, raw?.subtotalCents ?? 0); for (const tot of [raw?.totalCents ?? 0, extracted?.totalCents ?? 0]) { if (tot > netC && (Math.abs(tot - (netC + sur + tax)) <= 100 || Math.abs(tot - (netC + sur)) <= 100)) return tot; } if (sub > 0 && Math.abs(sub - (netC - sur)) <= 100) return netC; return netC + sur; }
+export function normalizeRotatedOcrText(text: string): string { if (!/noitpecxe|deviecer|ecivni|latot/i.test(text)) return text; return text.split(/\r?\n/).reverse().map((l) => [...l].reverse().join('')).join('\n'); }
 export function dedupeVisionLines<T extends {name?:string;qty?:number;unitCostCents?:number;totalCents?:number;discountCents?:number;barcode?:string;printedCode?:string}>(input:T[]):T[]{
   const out:T[]=[];
   const toks=(n:string)=>new Set(n.toLowerCase().replace(/[^a-z0-9 ]/g,' ').split(/\s+/).filter(w=>w.length>2));
   for(const l of input){
     const q=Number(l.qty); if(q>=2015&&q<=2035) continue;
     const dup=out.find(o=>{
-      if(l.barcode&&o.barcode&&l.barcode!==o.barcode) return false;
+      if(l.barcode&&o.barcode&&String(l.barcode).replace(/^0+/,'')!==String(o.barcode).replace(/^0+/,'')) return false;
       if(l.printedCode&&o.printedCode&&l.printedCode!==o.printedCode) return false;
-      if(Number(o.qty)!==q||Number(o.unitCostCents||0)!==Number(l.unitCostCents||0)) return false;
+      const amt=(x:any)=>Math.round(Number(x.qty||1)*Number(x.unitCostCents||0))||Number(x.totalCents||0); const altAmt=amt(o)>0&&Math.abs(amt(o)-amt(l))<=1; if(!altAmt&&(Number(o.qty)!==q||Number(o.unitCostCents||0)!==Number(l.unitCostCents||0))) return false;
       const a=toks(String(o.name||'')),b=toks(String(l.name||''));
       if(!a.size||!b.size) return String(o.name||'').toLowerCase()===String(l.name||'').toLowerCase();
       const inter=[...a].filter(w=>b.has(w)).length;
-      return inter===Math.min(a.size,b.size) && Math.abs(a.size-b.size)<=1;
+      return altAmt?inter>=Math.max(1,Math.ceil(Math.min(a.size,b.size)*0.6)):(inter===Math.min(a.size,b.size)&&Math.abs(a.size-b.size)<=1);
     });
     if(dup){ dup.discountCents=Math.max(Number(dup.discountCents||0),Number(l.discountCents||0)); continue; }
     out.push({...l});

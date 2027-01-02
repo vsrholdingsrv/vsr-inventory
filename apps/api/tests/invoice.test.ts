@@ -6,7 +6,7 @@ import {
   matchInvoiceLines,
   parseOcrRows,
   parseOcrText,
-  reconcileInvoice,
+  dedupeVisionLines, liveTotalCents, normalizeRotatedOcrText, reconcileInvoice,
   SampleInvoiceProvider,
 } from '../src/invoice';
 
@@ -444,4 +444,9 @@ it('repairs a whole ounce size read as 120Z without changing the UPC or SKU', ()
   expect(line.barcode).toBe('611269002706');
   expect(line.qty).toBe(24);
   expect(line.unitCostCents).toBe(221);
+});
+it('live total adds fuel surcharge to line net (United)', () => { expect(liveTotalCents(358664, { subtotalCents: 358664, surchargeCents: 750, totalCents: 358664 }, { subtotalCents: 358664, surchargeCents: 750, totalCents: 359414 })).toBe(359414); expect(liveTotalCents(358664, { subtotalCents: 358664, surchargeCents: 750 }, null)).toBe(359414); });
+it('dedupes alternate-format duplicates by line amount', () => { const out = dedupeVisionLines([{ name: 'COCA COLA 20OZ', qty: 12, unitCostCents: 100, barcode: '049000042566' }, { name: 'COCA COLA', qty: 1, unitCostCents: 1200, barcode: '49000042566' }, { name: 'PEPSI 20OZ', qty: 12, unitCostCents: 100 }]); expect(out).toHaveLength(2); });
+it('extracts exception items from rotated (reversed) OCR', () => { const rows = ['EXCEPTION REPORT', 'RB249731 1 24 W PEACH 12OZ $58.71 $2.40 $8.00 $0.00 $53.11', '611269002706']; const rotated = rows.slice().reverse().map((l) => [...l].reverse().join('')).join('\n'); expect(normalizeRotatedOcrText(rotated)).toContain('EXCEPTION'); expect(parseOcrText(rotated).lines.length).toBeGreaterThan(0); });
+it('placeholder', () => {
 });

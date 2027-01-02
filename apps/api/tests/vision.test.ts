@@ -224,4 +224,6 @@ describe('Google Vision invoice read (0.1.10)', () => {
     );
     expect(rows).toEqual(['RB1718 48 $80.78', '611269991000', 'RB249731 24']);
   });
+  it('groups rotated exception OCR by column band', () => { const w = (text: string, yc: number, xc: number) => ({ text, left: xc - 10, yc, xc, width: 20, height: 120, dx: 0, dy: 120 }); expect(groupVisionWords([w('EXCEPTION', 100, 900), w('REPORT', 260, 900), w('RB249731', 100, 800), w('24', 260, 800), w('$53.11', 400, 800), w('611269002706', 100, 700)], 1720)).toEqual(['EXCEPTION REPORT', 'RB249731 24 $53.11', '611269002706']);
+  });
 });
