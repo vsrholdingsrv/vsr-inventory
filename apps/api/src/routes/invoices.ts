@@ -468,7 +468,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
             totalCents: current.totalCents ?? extra.totalCents,
             supplier: current.supplier ?? extra.supplier,
             invoiceNumber: current.invoiceNumber ?? extra.invoiceNumber,
-            lines: supplementInvoiceLines(current.lines as any, extra.lines as any, { invoiceTotalCents: current.totalCents ?? extra.totalCents }) } as any;
+            lines: supplementInvoiceLines(current.lines as any, extra.lines as any, { invoiceTotalCents: Math.max(current.totalCents || 0, extra.totalCents || 0) || undefined }) } as any;
         }
       }
     }
