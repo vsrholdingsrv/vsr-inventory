@@ -4,7 +4,8 @@ import { z } from 'zod';
 import { readInvoiceWithVision } from '../vision';
 import { readInvoiceWithOpenAi } from '../openai';
 import {
-  cleanInvoiceLines, shouldUseVisionCandidate, mergeParsedHeader, pricedLineCount, lineSetScore, supplementInvoiceLines,
+  cleanInvoiceLines,
+  dedupeVisionLines, shouldUseVisionCandidate, mergeParsedHeader, pricedLineCount, lineSetScore, supplementInvoiceLines,
   confirmLines,
   createDraft,
   extractInvoiceDate,
@@ -472,6 +473,7 @@ router.post('/manual', async (req: Request, res: Response, next: NextFunction) =
     if(pricedNow<=3||(pricedNow<=6&&(extracted?.totalCents??0)>0&&netNow<(extracted!.totalCents??0)*0.7)){ for(const t of rawTexts){ let p:any; try{p=parseOcrText(t);}catch{continue;} cand.exception=Math.max(cand.exception,p.lines.length); cand.phone=Math.max(cand.phone,p.lines.length); const pp=p.lines.filter((l:any)=>l.qty>0&&(l.unitCostCents>0||l.totalCents>0)).length; if(pp>pricedNow){ extracted={...(extracted??{}),...p,lines:p.lines} as typeof extracted; reader=(reader+'+raw-fallback') as typeof reader; break; } } }
 if (!extracted) throw new Error('no invoice lines extracted');
     extracted!.lines = cleanInvoiceLines(extracted!.lines, { invoiceTotalCents: extracted!.totalCents, subtotalCents: extracted!.subtotalCents, taxCents: extracted!.taxCents, savingsCents: (extracted as any).savingsCents }); cand.final=extracted!.lines.length; const netC=(extracted!.lines as any[]).reduce((s,l)=>s+(l.qty*l.unitCostCents-(l.discountCents??0)),0); const savC=(extracted!.lines as any[]).reduce((s,l)=>s+(l.discountCents??0),0); if((!extracted!.totalCents||extracted!.totalCents===savC||(rawHeader?.totalCents??0)>extracted!.totalCents*1.02)&&rawHeader?.totalCents>(extracted!.totalCents??0)) extracted!.totalCents=rawHeader.totalCents; else if((!extracted!.totalCents||extracted!.totalCents===savC)&&netC>0) extracted!.totalCents=netC; if(!extracted!.supplier&&rawHeader?.supplier) extracted!.supplier=rawHeader.supplier;
+    extracted!.lines = dedupeVisionLines(extracted!.lines as any);
       const savH=Math.max(savC,(extracted as any).savingsCents??0,rawHeader?.savingsCents??0); let netEff=netC; if(savH>0&&savC<savH&&(Math.abs(netC-(extracted!.subtotalCents||rawHeader?.subtotalCents||netC))<=100||Math.abs(netC+savH-(extracted!.subtotalCents||rawHeader?.subtotalCents||netC))<=100||Math.abs(netC+(extracted!.taxCents??0)-(extracted!.totalCents??0))<=100)&&extracted!.lines.length){const li=extracted!.lines.reduce((bi:number,l:any,i:number,arr:any[])=>((l.qty||1)*(l.unitCostCents||0)>((arr[bi].qty||1)*(arr[bi].unitCostCents||0))?i:bi),0); (extracted!.lines[li]! as any).discountCents=((extracted!.lines[li]! as any).discountCents??0)+savH; const alreadyNetRoute=Math.abs(netC-(extracted!.subtotalCents||rawHeader?.subtotalCents||0))<=100||Math.abs(netC-((extracted!.totalCents||0)-(extracted!.taxCents||0)-((extracted as any).surchargeCents||0)))<=100; if(alreadyNetRoute){ const bl=extracted!.lines[li] as any; const gross=(bl.qty||1)*(bl.unitCostCents||0)+savH; bl.totalCents=gross; bl.unitCostCents=Math.round(gross/(bl.qty||1)); netEff=netC; } else netEff=netC-savH;} if(netEff>0&&savH>0){if((extracted!.subtotalCents??0)>netEff&&(extracted!.subtotalCents??0)-netEff<=savH+100)extracted!.subtotalCents=netEff; const expTot=netEff+(extracted!.taxCents??0)+((extracted as any).surchargeCents??0); if(savC===0&&netEff<netC&&((extracted!.totalCents??0)??0)>expTot&&((extracted!.totalCents??0)??0)-expTot<=savH+100)extracted!.totalCents=expTot;} if(netEff>0&&!extracted!.subtotalCents)extracted!.subtotalCents=netEff; extracted!.invoiceNumber = plausibleInvoiceNumber(extracted!.invoiceNumber,(extracted!.totalCents??0),extracted!.subtotalCents) || plausibleInvoiceNumber(rawHeader?.invoiceNumber,(extracted!.totalCents??0),extracted!.subtotalCents) || '';
       extracted!.invoiceDate = extractInvoiceDate(extracted!.invoiceDate) || extractInvoiceDate(reconText) || undefined;
       const matched = matchInvoiceLines(extracted!.lines, catalog);
@@ -536,7 +538,7 @@ if (!extracted) throw new Error('no invoice lines extracted');
         ],
         // Which reader won, and the exact text it read — the UI shows this
         // (not the phone's own OCR text) in "What was read from the photo".
-        reader, debug:{build:(process.env.RENDER_GIT_COMMIT??'local').slice(0,7),path:'/invoices/scan',reader,candidates:cand,rawHeader}, readerLog: reader + ' reader selected',
+        reader, debug:{build:(process.env.RENDER_GIT_COMMIT??'local').slice(0,7),path:'/invoices/scan',reader,candidates:cand,candidateTotals:(extracted as any).candidateTotals??[],grandTotalCents:(extracted as any).grandTotalCents,selectedTotalCents:extracted.totalCents??extracted.expectedTotalCents,rawHeader}, readerLog: reader + ' reader selected',
         rawText: reconText,
         rows,
         reconciliation: reconOverride

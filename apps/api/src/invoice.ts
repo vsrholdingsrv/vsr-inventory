@@ -30,6 +30,8 @@ export interface ExtractedInvoice {
   savingsCents?: number;
   totalCents?: number;
   expectedTotalCents?: number;
+  grandTotalCents?: number;
+  candidateTotals?: Array<{label:string;amountCents:number;kind:string}>;
   lines: InvoiceLineInput[];
 }
 
@@ -523,21 +525,21 @@ export function extractInvoiceHeader(text: string): InvoiceHeader {
   let subtotalCents: number | undefined;
   let taxCents: number | undefined;
   let surchargeCents: number | undefined;
-  let totalCandidates: number[] = []; const subtotalCandidates: number[] = []; const grandCandidates: number[] = [];
+  let totalCandidates: number[] = []; const subtotalCandidates: number[] = []; const grandCandidates: number[] = []; const candidateTotals: Array<{label:string;amountCents:number;kind:string}> = [];
   const paymentCandidates: number[] = [];
   let savingsSummaryCents: number | undefined;
   let instantSavingsCents = 0;
-  for (const line of lines) {
+  const headerLines: string[] = []; for (let li=0; li<lines.length; li++) { const cur=lines[li]; const nxt=lines[li+1]||''; const labelOnly=/\b(grand\s+total|invoice\s+total|order\s+total|net\s+total|total\s+due|balance\s+due|amount\s+due|total\s+amount|amount\s+payable|please\s+pay|pay\s+this\s+amount)\b[^0-9$]*$/i.test(cur.trim()) && !/[0-9]+\.[0-9]{2}/.test(cur); const nm=nxt.trim().match(/^-?\$?\s*[0-9][0-9,]*\.[0-9]{2}$/); headerLines.push(labelOnly&&nm ? cur.trim()+' '+nm[0] : cur); } for (const line of headerLines) {
     const moneys = [...line.matchAll(MONEY_RE)].map((m) => moneyToCents(m[0]));
     if (!moneys.length) continue;
     const amount = moneys[moneys.length - 1];
     if (/(total\s+(?:savings|svgs?|saved)|you\s+(?:saved|save)|savings\s+total|instant\s+savings\s+total|inst\.?\s*sv\w*\s+total|total\s+discount|discount\s+total)/i.test(line)) savingsSummaryCents = Math.abs(amount);
     else if (/\b(inst\.?\s*sv\w*|instant\s+savings?|savings?|discount|promo|coupon)\b/i.test(line)) instantSavingsCents += Math.abs(amount);
     else if (/\b(visacard|visa|mastercard|amex|discover|tender|payment)\b/i.test(line) && amount > 0) paymentCandidates.push(amount);
-    else if (/sub\s*-?\s*total/i.test(line)) { subtotalCandidates.push(amount); subtotalCents = amount; }
+    else if (/sub\s*-?\s*total/i.test(line)) { subtotalCandidates.push(amount); candidateTotals.push({label:line.trim().slice(0,80),amountCents:amount,kind:'total'}); subtotalCents = amount; }
     else if (/surcharge|fuel\s+(charge|surcharge)|service\s+charge/i.test(line)) surchargeCents = amount;
     else if (/\b(sales\s+)?tax\b/i.test(line) && !/taxable/i.test(line)) taxCents = amount;
-    else if (/(grand\s*total|invoice\s*total|order\s*total|net\s*total|total\s*due|balance\s*due|amount\s*due|total\b|total\b)/i.test(line)) { if(!/category|department|section|group/i.test(line)||/grand/i.test(line))totalCandidates.push(amount); if (/(grand|invoice|order|net)\s*total|total\s*due|amount\s*due|balance\s*due/i.test(line)) grandCandidates.push(amount); }
+    else if (/(grand\s*total|invoice\s*total|order\s*total|net\s*total|total\s*due|balance\s*due|amount\s*due|total\b|total\b)/i.test(line)) { if(!/category|department|section|group/i.test(line)||/grand/i.test(line))totalCandidates.push(amount); if (/(grand|invoice|order|net)\s*total|total\s*due|amount\s*due|balance\s*due/i.test(line)) grandCandidates.push(amount); candidateTotals.push({label:line.trim().slice(0,80),amountCents:amount,kind:'grand'}); }
   }
   let totalCents: number | undefined;
   const grandTotalCents = grandCandidates.some((c) => c > 0) ? Math.max(...grandCandidates.filter((c) => c > 0)) : undefined; totalCandidates = totalCandidates.filter((c) => c > 0);
@@ -587,7 +589,7 @@ export function extractInvoiceHeader(text: string): InvoiceHeader {
     invoiceNumber: extractInvoiceNumber(raw) ?? '',
     invoiceDate: extractDate(raw),
     subtotalCents, taxCents, surchargeCents, savingsCents, totalCents,
-    expectedTotalCents: totalCents,
+    expectedTotalCents: totalCents, grandTotalCents, candidateTotals,
   };
 }
 
@@ -1392,7 +1394,7 @@ const SAVINGS_JUNK_RE=/\b(inst\.?\s*sv|instant savings?|savings?|discount|promo(
 const lineAmt=(l:any)=>Math.abs(Number(l?.lineTotalCents)||Number(l?.totalCents)||((Number(l?.qty)||1)*(Number(l?.unitCostCents)||0))||0);
 const lineNet=(l:any)=>((Number(l?.qty)||1)*(Number(l?.unitCostCents)||0)||Number(l?.lineTotalCents)||0)-(Number(l?.discountCents)||0);
 function moneyInName(name:string){const m=[...String(name).matchAll(/-?\$?\s*(\d{1,3}(?:,\d{3})*\.\d{2})/g)];return m.length?Math.round(parseFloat(m[m.length-1][1].replace(/,/g,''))*100):0;}
-export function cleanInvoiceLines(lines:any[],opts?:any){
+export function cleanInvoiceLines(lines:any[],opts?:any){ lines=lines.filter((l:any)=>{const q=Number(l.qty); return !(q>=2015&&q<=2035);});
   const total=Number(opts?.invoiceTotalCents)||0;
   lines=(lines||[]).filter((l:any)=>!(total>0&&lineAmt(l)===total&&((String(l?.name||'').replace(/[^A-Za-z]/g,'').length<=6)||/emit|total/i.test(l?.name||'')))); const pricedSum=(lines||[]).filter((l:any)=>!SAVINGS_JUNK_RE.test(l?.name||'')).reduce((a:number,l:any)=>a+lineNet(l),0);
   const savingsTotal=(lines||[]).filter((l:any)=>SAVINGS_JUNK_RE.test(l?.name||'')).reduce((a:number,l:any)=>a+(Math.abs(Number(l.discountCents)||0)||lineAmt(l)||moneyInName(l.name||'')),0);
@@ -1501,4 +1503,24 @@ export function parseOcrText(text:string,...rest:any[]){
   }
   const opts={invoiceTotalCents:totalCents,savingsCents:header.savingsCents,totalSavingsCents:header.savingsCents,taxCents:header.taxCents,subtotalCents:header.subtotalCents};
   return {...result,lines:cleanInvoiceLines(result.lines||[],opts),totalCents:totalCents||result.totalCents,subtotalCents:header.subtotalCents??result.subtotalCents,taxCents:header.taxCents??result.taxCents,totalSavingsCents:header.savingsCents??result.totalSavingsCents};
+}
+
+export function dedupeVisionLines<T extends {name?:string;qty?:number;unitCostCents?:number;totalCents?:number;discountCents?:number;barcode?:string;printedCode?:string}>(input:T[]):T[]{
+  const out:T[]=[];
+  const toks=(n:string)=>new Set(n.toLowerCase().replace(/[^a-z0-9 ]/g,' ').split(/\s+/).filter(w=>w.length>2));
+  for(const l of input){
+    const q=Number(l.qty); if(q>=2015&&q<=2035) continue;
+    const dup=out.find(o=>{
+      if(l.barcode&&o.barcode&&l.barcode!==o.barcode) return false;
+      if(l.printedCode&&o.printedCode&&l.printedCode!==o.printedCode) return false;
+      if(Number(o.qty)!==q||Number(o.unitCostCents||0)!==Number(l.unitCostCents||0)) return false;
+      const a=toks(String(o.name||'')),b=toks(String(l.name||''));
+      if(!a.size||!b.size) return String(o.name||'').toLowerCase()===String(l.name||'').toLowerCase();
+      const inter=[...a].filter(w=>b.has(w)).length;
+      return inter===Math.min(a.size,b.size) && a.size===b.size;
+    });
+    if(dup){ dup.discountCents=Math.max(Number(dup.discountCents||0),Number(l.discountCents||0)); continue; }
+    out.push({...l});
+  }
+  return out;
 }

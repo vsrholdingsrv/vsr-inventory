@@ -585,6 +585,7 @@ interface InvoiceDraftRow {
 function mapInvoiceDraft(row: InvoiceDraftRow): InvoiceDraft {
   return {
     invoiceDate: row.invoiceDate,
+    debug: (row as any).debug,
     subtotalCents: row.subtotalCents ?? undefined,
     totalCents: row.totalCents ?? row.reconciliation?.expectedTotalCents ?? undefined,
     taxCents: row.taxCents ?? undefined,
