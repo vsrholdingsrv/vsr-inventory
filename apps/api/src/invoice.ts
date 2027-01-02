@@ -1561,7 +1561,7 @@ export function resolveTotalCents(totalCents?:number|null,expectedTotalCents?:nu
 // replace the best single reader when it is far larger than that reader.
 export function selectFinalLines<T extends {name?:string;qty?:number;unitCostCents?:number;totalCents?:number;discountCents?:number}>(best:T[],merged:T[],totalCents=0):T[]{
   const b=cleanInvoiceLines(best as any) as T[]; const m=cleanInvoiceLines(merged as any) as T[];
-  if(!m.length) return b; if(!b.length) return m; if(b.length>=8 && m.length<=b.length*0.6) return b;
+  if(!m.length) return b; if(!b.length) return m; if(b.length<=3&&m.length>=Math.max(8,b.length*3)&&m.length<=60) return m; if(b.length>=8 && m.length<=b.length*0.6) return b;
   if(m.length>Math.max(b.length*1.5,b.length+8)){const net=(xs:any[])=>xs.reduce((a,l)=>a+Math.max(0,(l.totalCents??l.qty*l.unitCostCents)-(l.discountCents??0)),0); if(!(totalCents>0&&net(m)>=totalCents*0.85&&net(m)<=totalCents*1.15&&(net(b)<totalCents*0.5||b.length<=3||m.length>=b.length*2))) return b;}
   if(totalCents>0){const netOf=(xs:any[])=>xs.reduce((a,l)=>a+Math.max(0,(l.totalCents??l.qty*l.unitCostCents)-(l.discountCents??0)),0);const nb=netOf(b as any),nm=netOf(m as any);const mOk=nm>=totalCents*0.85&&nm<=totalCents*1.15;const bOk=nb>=totalCents*0.85&&nb<=totalCents*1.15;
     // United live: final collapsed to 3 while merged reconciled to $3594.14 -- expand.

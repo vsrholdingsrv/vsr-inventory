@@ -16,3 +16,7 @@ describe('live collapsed final (756ce85 retest)',()=>{
  it('Sam 1157.79/8.80 total 1148.99: 18 items beat final 14',()=>{const vision14=names.slice(0,14).map((name,i)=>({name,qty:1,unitCostCents:i<13?8207:8208,totalCents:i<13?8207:8208}));const merged18=names.slice(0,18).map((name,i)=>({name,qty:1,unitCostCents:i<17?6432:6435,totalCents:i<17?6432:6435}));expect(selectFinalLines(vision14,merged18,114899).length).toBeGreaterThan(14);});
  it('clean prune never collapses to a handful',()=>{const lines=[...names,'Fanta Orange','Dr Pepper','Arizona Tea','Nerds Rope'].map(name=>({name,qty:1,unitCostCents:10000,totalCents:10000}));const out=cleanInvoiceLines(lines as any,{invoiceTotalCents:184615} as any);expect(out.length).toBeGreaterThanOrEqual(12);});
 });
+
+describe("phone candidate use",()=>{
+it("United live phone 13 beats 3 garbage vision",()=>{const garbage=[{name:"Garbage Alpha",qty:1,unitCostCents:100,totalCents:100},{name:"Garbage Beta",qty:1,unitCostCents:100,totalCents:100},{name:"Garbage Gamma",qty:1,unitCostCents:100,totalCents:100}];const phone=["Coca Cola 20oz", "Pepsi 20oz", "Snickers Bar", "Doritos Nacho", "Lays Classic", "Red Bull 8oz", "Monster Energy", "Gatorade Blue", "Water Dasani", "Coffee Cup", "Donut Glazed", "Muffin Blueberry", "Sandwich Turkey"].map((name,i)=>({name,qty:1,unitCostCents:1000+i*137,totalCents:1000+i*137}));expect(selectFinalLines(garbage as any,phone as any,359414).length).toBe(13);});
+});
