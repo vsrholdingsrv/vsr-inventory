@@ -27,6 +27,7 @@ export interface VisionWord {
   /** Vertical centre in pixels. */
   yc: number;
   height?: number;
+  confidence?: number;
 }
 
 export interface VisionRead {
@@ -51,7 +52,8 @@ interface VisionApiResponse {
               boundingBox?: {
                 vertices?: { x?: number; y?: number }[];
               };
-              symbols?: { text?: string }[];
+              symbols?: { text?: string; confidence?: number }[];
+  confidence?: number;
             }[];
           }[];
         }[];
@@ -75,6 +77,7 @@ interface VisionApiResponse {
  * it, as the invoice prints it.
  */
 export function groupVisionWords(words: VisionWord[], imageHeight: number): string[] {
+  words = words.filter((w, i) => !words.some((o, j) => j !== i && Math.abs(o.yc - w.yc) <= Math.max(o.height??0, w.height??0) * 0.6 && Math.abs(o.left - w.left) <= Math.max(o.height??0, w.height??0) && o.text.toLowerCase().replace(/[^a-z0-9]/g, "") === w.text.toLowerCase().replace(/[^a-z0-9]/g, "") && ((o.confidence ?? 0) > (w.confidence ?? 0) || ((o.confidence ?? 0) === (w.confidence ?? 0) && j < i))));
   // Vision returns words in block/column order (every description, then
   // every price), not row order. Old grouping took the FIRST row within
   // tolerance and set its centre to the latest word (reduce ignored its

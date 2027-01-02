@@ -37,7 +37,7 @@ async function preprocessImage(file: File): Promise<{ blob: Blob; width: number;
       el.onerror = () => reject(new Error('Could not load the invoice photo.'));
       el.src = url;
     });
-    const scale = Math.min(2, 1600 / img.width);
+    let scale = Math.min(3, 1600 / img.width); if (img.height * scale > 3600) scale = 3600 / img.height;
     const canvas = document.createElement('canvas');
     canvas.width = Math.round(img.width * scale);
     canvas.height = Math.round(img.height * scale);
@@ -69,7 +69,7 @@ async function preprocessImage(file: File): Promise<{ blob: Blob; width: number;
       px[i + 2] = v;
       px[i + 3] = 255;
     }
-    ctx.putImageData(data, 0, 0);
+    const src=new Uint8ClampedArray(data.data); const W=canvas.width,H=canvas.height; for(let y=1;y<H-1;y++)for(let x=1;x<W-1;x++){const i=(y*W+x)*4; const v=src[i]*1.6-(src[i-4]+src[i+4]+src[i-W*4]+src[i+W*4])*0.15; data.data[i]=data.data[i+1]=data.data[i+2]=v;} ctx.putImageData(data, 0, 0);
     const blob = await new Promise<Blob | null>((resolve) =>
       canvas.toBlob(resolve, 'image/png'),
     );
