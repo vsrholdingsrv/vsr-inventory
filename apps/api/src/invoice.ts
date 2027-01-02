@@ -544,7 +544,7 @@ export function extractInvoiceHeader(text: string): InvoiceHeader {
     else if (/(grand\s*total|invoice\s*total|order\s*total|net\s*total|total\s*due|balance\s*due|amount\s*due|total\b|total\b)/i.test(line)) { if(!/category|department|section|group/i.test(line)||/grand/i.test(line)){ const totalAmount = Math.max(...moneys); totalCandidates.push(totalAmount); if (/(grand|invoice|order|net)\s*total|total\s*due|amount\s*due|balance\s*due/i.test(line)) grandCandidates.push(totalAmount); if (moneys.length >= 3 && moneys[moneys.length - 1] === totalAmount && Math.abs(moneys.slice(0, -1).reduce((a, b) => a + b, 0) - totalAmount) <= 2 && moneys[0] > 0) { grandCandidates.push(totalAmount); } candidateTotals.push({label:line.trim().slice(0,80),amountCents:totalAmount,kind:'grand'}); } }
   }
   let totalCents: number | undefined;
-  let grandTotalCents = grandCandidates.some((c) => c > 0) ? Math.max(...grandCandidates.filter((c) => c > 0)) : undefined; totalCandidates = totalCandidates.filter((c) => c > 0);
+  let grandTotalCents = grandCandidates.some((c) => c > 0) ? [...grandCandidates].reverse().find((c) => c > 0) : undefined; totalCandidates = totalCandidates.filter((c) => c > 0);
   const knownSavings = savingsSummaryCents ?? instantSavingsCents ?? 0;
   if (grandTotalCents) {
     const netDue = grandTotalCents - (taxCents ?? 0) - (surchargeCents ?? 0);
