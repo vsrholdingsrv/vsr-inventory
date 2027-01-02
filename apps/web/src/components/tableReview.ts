@@ -194,7 +194,7 @@ export type ReviewItem = {
   barcode?: string;
   discount?: string;
 };
-export type Review = {
+export type Review = { savingsCents?: number;
   date?: string;
   supplier: string;
   items: ReviewItem[];
@@ -697,12 +697,12 @@ export function cleanReview(review: Review | null): Review | null {
     seen.add(key);
     return true;
   });
-  const net = items.reduce((s, i) => s + (parseFloat(i.qty || '1') || 1) * (parseFloat(i.cost || '0') || 0) - (parseFloat(i.discount || '0') || 0), 0);
+  const _savM=String(review.text||'').match(/(?:total\s*)?savings[^0-9$]*?([0-9,]+\.[0-9]{2})/i);const _savC=(review as any).savingsCents??(_savM?Math.round(parseFloat(_savM[1].replace(/,/g,''))*100):null);if(_savC!=null){const _have=items.reduce((x,i)=>x+Math.round((parseFloat(i.discount||'0')||0)*100),0);if(_have>0&&_have!==_savC){let _as=0;for(const i of items){const v=Math.floor(Math.round((parseFloat(i.discount||'0')||0)*100)*_savC/_have);i.discount=(v/100).toFixed(2);_as+=v;}let _rem=_savC-_as;for(let k=0;_rem>0&&items.length;k=(k+1)%items.length){items[k].discount=((Math.round((parseFloat(items[k].discount||'0')||0)*100)+1)/100).toFixed(2);_rem--;}}else if(_have===0&&items.length&&_savC>0)items[0].discount=(_savC/100).toFixed(2);} const net = items.reduce((s, i) => s + (parseFloat(i.qty || '1') || 1) * (parseFloat(i.cost || '0') || 0) - (parseFloat(i.discount || '0') || 0), 0);
   const disc = items.reduce((s, i) => s + (parseFloat(i.discount || '0') || 0), 0);
-  let total = review.total;
+  let total = _savC!=null?net.toFixed(2):review.total;
   const t = parseFloat(total || '0') || 0;
-  const text = review.text || ''; const money = (re: RegExp) => { let v = 0; for (const m of text.matchAll(re)) v = Math.max(v, parseFloat(String(m[1]).replace(/[$,]/g, '')) || 0); return v; }; const grand = (() => { let v = 0; for (const m of text.matchAll(/grand\s+total[^0-9$]{0,24}\$?\s*([0-9][0-9,]*\.[0-9]{2})/gi)) v = parseFloat(String(m[1]).replace(/[$,]/g, '')) || v; return v; })(); const sur = money(/surcharge[^0-9$]{0,24}\$?\s*([0-9][0-9,]*\.[0-9]{2})/gi); const tax = money(/\btax[^0-9$]{0,24}\$?\s*([0-9][0-9,]*\.[0-9]{2})/gi); const expected = net + sur + tax; if (net > 0 && grand >= net * 0.98 && grand - expected >= -1 && grand - expected <= Math.max(25, net * 0.05)) total = grand.toFixed(2); else if (net > 0 && (!t || t < net * 0.5 || (disc > 0 && Math.abs(t - disc) < 0.01) || Math.abs(t - net) < 1)) total = expected.toFixed(2);
-  return { ...review, items, total, date: review.date || readDate(review.text || '') };
+  const text = review.text || ''; const money = (re: RegExp) => { let v = 0; for (const m of text.matchAll(re)) v = Math.max(v, parseFloat(String(m[1]).replace(/[$,]/g, '')) || 0); return v; }; const grand = (() => { let v = 0; for (const m of text.matchAll(/grand\s+total[^0-9$]{0,24}\$?\s*([0-9][0-9,]*\.[0-9]{2})/gi)) v = parseFloat(String(m[1]).replace(/[$,]/g, '')) || v; return v; })(); const sur = money(/surcharge[^0-9$]{0,24}\$?\s*([0-9][0-9,]*\.[0-9]{2})/gi); const tax = money(/\btax[^0-9$]{0,24}\$?\s*([0-9][0-9,]*\.[0-9]{2})/gi); const expected = net + sur + tax; if (_savC == null && net > 0 && grand >= net * 0.98 && grand - expected >= -1 && grand - expected <= Math.max(25, net * 0.05)) total = grand.toFixed(2); else if (_savC == null && net > 0 && (!t || t < net * 0.5 || (disc > 0 && Math.abs(t - disc) < 0.01) || Math.abs(t - net) < 1)) total = expected.toFixed(2);
+  if (_savC != null) total = expected.toFixed(2);return { ...review, items, total, date: review.date || readDate(review.text || '') };
 }
 
 export async function tableReview(...args: Parameters<typeof tableReviewRaw>) {

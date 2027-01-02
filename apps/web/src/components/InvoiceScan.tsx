@@ -633,7 +633,7 @@ finally { setBusy(false); }
         <div className="card">
           <h2>
               Draft - {draft.supplier || 'Invoice'} · {draft.id.slice(0,8)}
-            <p className="muted">{'Supplier: ' + (draft.supplier || '-') + ' | Date: ' + (draft.invoiceDate || '-') + ' | Invoice #: ' + (draft.invoiceNumber || '-') + ' | Subtotal: ' + (draft.subtotalCents !== undefined ? '$' + (draft.subtotalCents/100).toFixed(2) : '-') + ' | Tax: ' + (draft.taxCents !== undefined ? '$' + (draft.taxCents/100).toFixed(2) : '-') + ' | Total: ' + (draft.totalCents !== undefined ? '$' + (draft.totalCents/100).toFixed(2) : '-')}</p>
+            <p className="muted">{'Supplier: ' + (draft.supplier || '-') + ' | Date: ' + (draft.invoiceDate || '-') + ' | Invoice #: ' + (draft.invoiceNumber || '-') + ' | Subtotal: ' + (draft.subtotalCents !== undefined ? '$' + (draft.subtotalCents/100).toFixed(2) : '-') + ' | Tax: ' + (draft.taxCents !== undefined ? '$' + (draft.taxCents/100).toFixed(2) : '-') + ' | Total: ' + (draft.savingsCents && draft.subtotalCents !== undefined ? '$' + ((draft.subtotalCents-draft.savingsCents+(draft.taxCents||0)+(draft.surchargeCents||0))/100).toFixed(2) : draft.totalCents !== undefined ? '$' + (draft.totalCents/100).toFixed(2) : '-')}</p>
             </h2>
           <button onClick={()=>{setDraft(null);setMessage('Draft remains saved.');setOcrText(null)}}>Close saved draft</button>
           {draft?.reader && <p className='muted'>Reader used: {draft.reader === 'phone' ? 'phone (device OCR)' : draft.reader === 'vision' ? 'cloud (Google Vision)' : 'cloud (OpenAI)'}</p>} {draft?.reader === 'phone' && (
